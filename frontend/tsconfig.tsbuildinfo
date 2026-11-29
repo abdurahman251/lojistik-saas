@@ -1,1 +1,1 @@
-{"root":["./src/app.tsx","./src/main.tsx","./src/components/kioskekrani.tsx","./src/components/operatorpaneli.tsx","./src/components/surucuportali.tsx"],"version":"5.9.3"}
+{"root":["./src/app.tsx","./src/api.ts","./src/main.tsx","./src/components/girisekrani.tsx","./src/components/kioskekrani.tsx","./src/components/logo.tsx","./src/components/operatorpaneli.tsx","./src/components/surucuportali.tsx","./src/components/yoneticipaneli.tsx"],"version":"5.9.3"}

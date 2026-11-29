@@ -4,7 +4,7 @@ Modern lojistik merkezleri, liman terminalleri, sürücüler ve operatörler iç
 
 ## 🚀 Teknolojiler
 - **Frontend:** React, Vite, Tailwind CSS, Lucide React
-- **Backend:** Node.js, Express, TypeScript, Multer, Socket.io
+- **Backend:** Node.js, Express, TypeScript
 - **Veritabanı:** Supabase (PostgreSQL)
 
 ## 📦 Proje Yapısı
@@ -29,13 +29,13 @@ npm install
 ```env
 DATABASE_URL="postgresql://postgres:[SIFRE]@db.nkilyhxlygprpjcsltef.supabase.co:5432/postgres"
 JWT_SECRET="lojistik_os_super_gizli_anahtar_2026"
-PORT=5000
+PORT=5001
 ```
 
 ### 3. Uygulamayı Başlatın
 Ayrı terminallerde veya kök dizinden:
 ```bash
 # Kök dizinden
-npm run sunucu   # Port 5000
+npm run sunucu   # Port 5001
 npm run frontend # Port 5173
 ```

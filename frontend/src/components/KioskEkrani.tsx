@@ -44,8 +44,6 @@ interface AracRandevusu {
   sofor_ad_soyad: string;
   sofor_telefon?: string;
   durum: string;
-  evrak_yolu?: string | null;
-  evrak_adi?: string | null;
   evrak_durumu?: string | null;
   qr_kod?: string | null;
   giris_turu?: string | null;
@@ -746,6 +744,21 @@ export default function KioskEkrani({ kullanici, onCikis }: KioskEkraniProps) {
               {geriBildirim.mesaj}
             </p>
 
+            {/* Tahsis Edilen Park Yeri Kartı */}
+            {geriBildirim.randevu?.park_yeri && (
+              <div className="bg-gradient-to-r from-blue-600 to-indigo-700 text-white rounded-2xl p-4 mb-4 shadow-md text-center">
+                <span className="text-[10px] uppercase font-bold tracking-wider text-blue-200 block">
+                  🅿️ Tahsis Edilen Saha Park Alanı
+                </span>
+                <span className="text-3xl font-black font-mono tracking-tight block my-0.5">
+                  {geriBildirim.randevu.park_yeri}
+                </span>
+                <span className="text-[11px] text-blue-100 font-medium block">
+                  Lütfen aracınızı {geriBildirim.randevu.park_yeri} bekleme cebine park ediniz. Operatör rampa atamasını bekleyiniz.
+                </span>
+              </div>
+            )}
+
             {/* Sefer Özeti */}
             {geriBildirim.randevu && (
               <div className="bg-slate-50 rounded-xl p-3 text-xs space-y-1.5 text-left border border-slate-100 mb-5 font-mono">
@@ -969,6 +982,20 @@ export default function KioskEkrani({ kullanici, onCikis }: KioskEkraniProps) {
                     <p className="text-[11px] leading-relaxed opacity-90">
                       {qrSonuc.mesaj}
                     </p>
+
+                    {qrSonuc.parkYeri && (
+                      <div className="bg-gradient-to-r from-blue-600 to-indigo-700 text-white p-3 rounded-xl shadow-md text-center my-1.5">
+                        <span className="text-[10px] uppercase font-bold tracking-wider text-blue-200 block">
+                          🅿️ Tahsis Edilen Saha Park Alanı
+                        </span>
+                        <span className="text-2xl font-black font-mono tracking-tight block my-0.5">
+                          {qrSonuc.parkYeri}
+                        </span>
+                        <span className="text-[10px] text-blue-100 block">
+                          Lütfen aracınızı {qrSonuc.parkYeri} bekleme cebine park ediniz.
+                        </span>
+                      </div>
+                    )}
 
                     {qrSonuc.rampaYonlendirmesi && (
                       <div className="bg-black/40 p-2.5 rounded-xl border border-emerald-500/30 text-[11px] text-emerald-300 font-mono mt-1">

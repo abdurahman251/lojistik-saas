@@ -25,7 +25,9 @@ import {
   PenTool,
   FileText,
   ShieldCheck,
-  Printer
+  Printer,
+  Trash2,
+  CheckCheck
 } from 'lucide-react';
 
 export interface KullaniciBilgisi {
@@ -46,8 +48,6 @@ interface RandevuVerisi {
   randevu_saati: string;
   sofor_ad_soyad: string;
   sofor_telefon: string;
-  evrak_yolu?: string | null;
-  evrak_adi?: string | null;
   evrak_durumu?: string | null;
   qr_kod?: string | null;
   durum: string;
@@ -57,6 +57,8 @@ interface RandevuVerisi {
   atanan_rampa_adi?: string | null;
   rampa_cagri_zamani?: string | null;
   cagri_durumu?: 'BEKLEMEDE' | 'CAGRILDI' | 'YANASTI' | 'TAMAMLANDI' | string | null;
+  park_yeri?: string | null;
+  park_giris_zamani?: string | null;
   irsaliye_no?: string | null;
   yuk_cinsi?: string | null;
   tonaj_kg?: number | null;
@@ -127,8 +129,14 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
   const [bildirimler, setBildirimler] = useState<BildirimVerisi[]>([]);
   const [okunmamisBildirimSayisi, setOkunmamisBildirimSayisi] = useState(0);
   const [bildirimModalAcik, setBildirimModalAcik] = useState(false);
+  const [yeniGorulenIds, setYeniGorulenIds] = useState<string[]>([]);
   const [yanasmaOnaylaniyor, setYanasmaOnaylaniyor] = useState(false);
-  const [sonCalinanBildirimId, setSonCalinanBildirimId] = useState<string | null>(null);
+  const sonCalinanBildirimIdRef = useRef<string | null>(null);
+  const bildirimModalAcikRef = useRef(false);
+
+  useEffect(() => {
+    bildirimModalAcikRef.current = bildirimModalAcik;
+  }, [bildirimModalAcik]);
 
   // Kalkış Şehri
   const kalkisSehri = (kullanici.sehir === 'YOK' || !kullanici.sehir) ? 'ISTANBUL' : kullanici.sehir;
@@ -198,20 +206,96 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
       const res = await authFetch(`/api/randevu/bildirimler?tirId=${kullanici.id}&plaka=${kullanici.plaka || ''}`);
       const data = await res.json();
       if (data.basarili && data.bildirimler) {
-        setBildirimler(data.bildirimler);
-        setOkunmamisBildirimSayisi(data.okunmamisSayisi || 0);
+        if (bildirimModalAcikRef.current) {
+          // Modal açıkken yeni gelen okunmamış bildirim varsa yeni olarak vurgula ve DB'de okundu işaretle
+          const yeniGelenler = data.bildirimler.filter((b: BildirimVerisi) => !b.okundu);
+          if (yeniGelenler.length > 0) {
+            setYeniGorulenIds((prev) => Array.from(new Set([...prev, ...yeniGelenler.map((y: BildirimVerisi) => y.id)])));
+            authFetch('/api/randevu/bildirimler-hepsini-oku', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ tirId: kullanici.id, plaka: kullanici.plaka }),
+            }).catch(() => {});
+          }
+          setBildirimler(data.bildirimler.map((b: BildirimVerisi) => ({ ...b, okundu: true })));
+          setOkunmamisBildirimSayisi(0);
+        } else {
+          setBildirimler(data.bildirimler);
+          setOkunmamisBildirimSayisi(data.okunmamisSayisi || 0);
+        }
 
         // Yeni okunmamış rampa çağrısı varsa ses çal!
         const yeniCagri = data.bildirimler.find(
           (b: BildirimVerisi) => b.tip === 'RAMPA_CAGRISI' && !b.okundu
         );
-        if (yeniCagri && yeniCagri.id !== sonCalinanBildirimId) {
-          setSonCalinanBildirimId(yeniCagri.id);
+        if (yeniCagri && yeniCagri.id !== sonCalinanBildirimIdRef.current) {
+          sonCalinanBildirimIdRef.current = yeniCagri.id;
           calCagriSesi();
         }
       }
     } catch (err) {
       console.error('Bildirim çekme hatası:', err);
+    }
+  };
+
+  // Bildirim Modalını Aç & Okunmamışları Okundu İşaretle
+  const handleBildirimModalAc = async () => {
+    const okunmamisIds = bildirimler.filter((b) => !b.okundu).map((b) => b.id);
+    setYeniGorulenIds(okunmamisIds);
+    setBildirimModalAcik(true);
+
+    if (okunmamisIds.length > 0) {
+      setOkunmamisBildirimSayisi(0);
+      setBildirimler((prev) => prev.map((b) => ({ ...b, okundu: true })));
+      try {
+        await authFetch('/api/randevu/bildirimler-hepsini-oku', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tirId: kullanici.id, plaka: kullanici.plaka }),
+        });
+      } catch (err) {
+        console.error('Bildirimleri okundu işaretleme hatası:', err);
+      }
+    }
+  };
+
+  const handleBildirimModalKapat = () => {
+    setBildirimModalAcik(false);
+    setYeniGorulenIds([]);
+  };
+
+  // Tek Bildirim Sil
+  const handleBildirimSil = async (id: string) => {
+    setBildirimler((prev) => {
+      const kalanlar = prev.filter((b) => b.id !== id);
+      setOkunmamisBildirimSayisi(kalanlar.filter((b) => !b.okundu).length);
+      return kalanlar;
+    });
+    setYeniGorulenIds((prev) => prev.filter((yId) => yId !== id));
+    try {
+      await authFetch(`/api/randevu/bildirim/${id}`, { method: 'DELETE' });
+    } catch (err) {
+      console.error('Bildirim silme hatası:', err);
+    }
+  };
+
+  // Tümünü veya Okunanları Temizle
+  const handleBildirimleriTemizle = async (sadeceOkunanlar: boolean) => {
+    setBildirimler((prev) => {
+      const kalanlar = sadeceOkunanlar ? prev.filter((b) => !b.okundu) : [];
+      setOkunmamisBildirimSayisi(kalanlar.filter((b) => !b.okundu).length);
+      return kalanlar;
+    });
+    if (!sadeceOkunanlar) {
+      setYeniGorulenIds([]);
+    }
+    try {
+      await authFetch(
+        `/api/randevu/bildirimler?tirId=${encodeURIComponent(kullanici.id)}&plaka=${encodeURIComponent(kullanici.plaka || '')}&sadeceOkunanlar=${sadeceOkunanlar}`,
+        { method: 'DELETE' }
+      );
+    } catch (err) {
+      console.error('Bildirim temizleme hatası:', err);
     }
   };
 
@@ -494,7 +578,7 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
             {/* Bildirim Zili ve Çağrı Rozeti */}
             <button
               type="button"
-              onClick={() => setBildirimModalAcik(true)}
+              onClick={handleBildirimModalAc}
               className="relative p-2 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-700 transition cursor-pointer"
               title="Operatör Mesajları ve Rampa Çağrıları"
             >
@@ -520,6 +604,43 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
 
       {/* ================= ANA GÖVDE ================= */}
       <main className="flex-1 max-w-6xl w-full mx-auto p-4 sm:p-6 lg:p-8 flex flex-col justify-center">
+
+        {/* ================= SAHA İÇİ TAMPON PARK ALANI BANNERI ================= */}
+        {aktifRandevu && aktifRandevu.park_yeri && !aktifRandevu.atanan_rampa_adi && (
+          <div className="mb-6 p-4 sm:p-5 rounded-3xl border border-blue-200/80 bg-gradient-to-r from-blue-900 via-indigo-950 to-slate-900 text-white shadow-xl animate-fade-in relative overflow-hidden">
+            <div className="absolute right-0 top-0 w-64 h-full bg-blue-500/10 blur-2xl pointer-events-none" />
+            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 relative z-10">
+              <div className="flex items-start gap-3.5">
+                <div className="w-12 h-12 rounded-2xl bg-blue-500/20 border border-blue-400/30 flex items-center justify-center shrink-0">
+                  <Truck className="w-6 h-6 text-blue-400 animate-pulse" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs uppercase font-extrabold tracking-wider bg-blue-500/25 px-2.5 py-0.5 rounded-full text-blue-300 font-mono border border-blue-400/30">
+                      🅿️ SAHA İÇİ TAMPON PARKTASINIZ
+                    </span>
+                    <span className="text-xs font-mono font-black bg-blue-500 text-white px-3 py-0.5 rounded-full shadow-sm">
+                      PARK NO: {aktifRandevu.park_yeri}
+                    </span>
+                  </div>
+
+                  <h3 className="text-base sm:text-lg font-extrabold text-white mt-1.5 leading-tight">
+                    Aracınız {aktifRandevu.park_yeri} nolu bekleme alanına kaydedildi.
+                  </h3>
+
+                  <p className="text-xs text-slate-300 mt-1 max-w-xl">
+                    Lütfen aracınızı {aktifRandevu.park_yeri} nolu bekleme cebinde bekletiniz. Rampa operatörü boşalan perona çağrı yaptığında telefonunuza anlık bildirim düşecektir.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/10 border border-white/10 text-xs font-mono font-medium text-blue-200 shrink-0">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+                <span>Rampa Çağrısı Bekleniyor</span>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* ================= CANLI RAMPA ÇAĞRI BANNERI ================= */}
         {aktifRandevu && (aktifRandevu.cagri_durumu === 'CAGRILDI' || aktifRandevu.atanan_rampa_adi) && (
@@ -1684,8 +1805,14 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
 
       {/* ================= BİLDİRİMLER & RAMPA ÇAĞRI MODALI ================= */}
       {bildirimModalAcik && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl p-6 sm:p-7 max-w-md w-full shadow-2xl border border-slate-200 relative animate-fade-in flex flex-col max-h-[85vh]">
+        <div
+          onClick={handleBildirimModalKapat}
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-3xl p-6 sm:p-7 max-w-md w-full shadow-2xl border border-slate-200 relative animate-fade-in flex flex-col max-h-[85vh]"
+          >
             
             <div className="flex items-center justify-between pb-4 border-b border-slate-100">
               <div className="flex items-center gap-2.5">
@@ -1694,16 +1821,19 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
                 </div>
                 <div>
                   <h3 className="text-sm font-bold text-slate-900 leading-tight">
-                    Sürücü Bildirim ve Çağrı Merkezi
+                    Sürücü Bildirim Merkezi
                   </h3>
                   <span className="text-[11px] text-slate-400">
-                    Terminal operatörünün ilettiği anlık rampa mesajları
+                    {bildirimler.length > 0
+                      ? `${bildirimler.length} bildirim • Okunanlar pasif görünür`
+                      : 'Terminal operatörünün ilettiği anlık mesajlar'}
                   </span>
                 </div>
               </div>
 
               <button
-                onClick={() => setBildirimModalAcik(false)}
+                type="button"
+                onClick={handleBildirimModalKapat}
                 className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-100 transition cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -1715,56 +1845,99 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
               {bildirimler.length === 0 ? (
                 <div className="py-12 text-center text-slate-400 space-y-2">
                   <Inbox className="w-8 h-8 mx-auto text-slate-300" />
-                  <p className="text-xs font-semibold">Henüz yeni bir bildiriminiz yok.</p>
+                  <p className="text-xs font-semibold">Bildirim kutunuz temiz.</p>
                   <p className="text-[11px] text-slate-400">Operatör rampa atadığında veya sevk işlemi yaptığında burada belirecektir.</p>
                 </div>
               ) : (
-                bildirimler.map((b) => (
-                  <div
-                    key={b.id}
-                    className={`p-3.5 rounded-2xl border transition-all text-xs space-y-1.5 ${
-                      b.tip === 'RAMPA_CAGRISI'
-                        ? 'bg-amber-50/90 border-amber-200 text-amber-950'
-                        : 'bg-slate-50 border-slate-200 text-slate-800'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className={`font-bold flex items-center gap-1.5 ${
-                        b.tip === 'RAMPA_CAGRISI' ? 'text-amber-900' : 'text-slate-900'
-                      }`}>
-                        {b.tip === 'RAMPA_CAGRISI' && <Radio className="w-3.5 h-3.5 text-amber-600 animate-pulse" />}
-                        {b.baslik}
-                      </span>
-                      <span className="text-[10px] text-slate-400 font-mono">
-                        {new Date(b.olusturulma_tarihi).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })}
-                      </span>
-                    </div>
+                bildirimler.map((b) => {
+                  const yeniMi = !b.okundu || yeniGorulenIds.includes(b.id);
+                  const acilRampaMi = b.tip === 'RAMPA_CAGRISI' && yeniMi;
 
-                    <p className="text-[11px] leading-relaxed text-slate-700">
-                      {b.mesaj}
-                    </p>
+                  return (
+                    <div
+                      key={b.id}
+                      className={`group p-3.5 rounded-2xl border transition-all text-xs space-y-1.5 relative ${
+                        acilRampaMi
+                          ? 'bg-amber-50/90 border-amber-300 text-amber-950 shadow-xs'
+                          : yeniMi
+                          ? 'bg-blue-50/70 border-blue-200 text-slate-900 shadow-xs'
+                          : 'bg-slate-50/60 border-slate-200/70 text-slate-500'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                          {yeniMi ? (
+                            <span className="px-1.5 py-0.5 rounded-md text-[9px] font-extrabold uppercase tracking-wider bg-blue-600 text-white shrink-0">
+                              Yeni
+                            </span>
+                          ) : (
+                            <span title="Okundu" className="inline-flex shrink-0">
+                              <CheckCheck className="w-3.5 h-3.5 text-slate-400" />
+                            </span>
+                          )}
+                          <span className={`font-bold flex items-center gap-1 truncate ${
+                            acilRampaMi ? 'text-amber-900' : yeniMi ? 'text-slate-900' : 'text-slate-700'
+                          }`}>
+                            {acilRampaMi && <Radio className="w-3.5 h-3.5 text-amber-600 animate-pulse shrink-0" />}
+                            <span className="truncate">{b.baslik}</span>
+                          </span>
+                        </div>
 
-                    {b.rampa_adi && (
-                      <div className="flex items-center justify-between pt-1 font-mono text-[10px]">
-                        <span className="bg-white px-2 py-0.5 rounded border border-slate-200 text-slate-800 font-bold">
-                          {b.rampa_adi}
-                        </span>
-                        <span className="text-slate-500 font-sans">
-                          İşlem: {b.operasyon_tipi === 'YUKLEME' ? 'Yükleme' : 'Yük Boşaltma'}
-                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="text-[10px] text-slate-400 font-mono">
+                            {new Date(b.olusturulma_tarihi).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleBildirimSil(b.id)}
+                            title="Bildirimi sil"
+                            className="p-1 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
-                    )}
-                  </div>
-                ))
+
+                      <p className={`text-[11px] leading-relaxed ${yeniMi ? 'text-slate-700' : 'text-slate-500'}`}>
+                        {b.mesaj}
+                      </p>
+
+                      {b.rampa_adi && (
+                        <div className="flex items-center justify-between pt-1 font-mono text-[10px]">
+                          <span className={`px-2 py-0.5 rounded border font-bold ${
+                            yeniMi
+                              ? 'bg-white border-slate-200 text-slate-800'
+                              : 'bg-white/70 border-slate-200/70 text-slate-500'
+                          }`}>
+                            {b.rampa_adi}
+                          </span>
+                          <span className="text-slate-400 font-sans">
+                            İşlem: {b.operasyon_tipi === 'YUKLEME' ? 'Yükleme' : 'Yük Boşaltma'}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
               )}
             </div>
 
-            {/* Alt Kapat */}
-            <div className="pt-3 border-t border-slate-100 flex gap-2">
+            {/* Alt Kapat & Temizle */}
+            <div className="pt-3 border-t border-slate-100 flex items-center gap-2">
+              {bildirimler.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleBildirimleriTemizle(false)}
+                  className="px-3.5 py-2.5 rounded-xl border border-red-200 bg-red-50/70 hover:bg-red-100 text-red-700 text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Tümünü Sil</span>
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => setBildirimModalAcik(false)}
-                className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer"
+                onClick={handleBildirimModalKapat}
+                className="flex-1 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer"
               >
                 Tamam
               </button>

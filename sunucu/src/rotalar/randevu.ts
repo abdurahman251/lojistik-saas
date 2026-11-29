@@ -1,7 +1,4 @@
 import { Router, Request, Response } from 'express';
-import multer from 'multer';
-import path from 'path';
-import fs from 'fs';
 import { sorgu } from '../veritabani';
 import { kimlikDogrula } from '../middleware/auth';
 
@@ -9,28 +6,6 @@ export const randevuRouter = Router();
 
 // Randevu işlemlerinde oturum doğrulaması zorunludur
 randevuRouter.use(kimlikDogrula);
-
-// Evrak yükleme için Multer yapılandırması
-const yuklemeDizini = path.join(__dirname, '../../uploads/evraklar');
-if (!fs.existsSync(yuklemeDizini)) {
-  fs.mkdirSync(yuklemeDizini, { recursive: true });
-}
-
-const depolama = multer.diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, yuklemeDizini);
-  },
-  filename: (req, file, cb) => {
-    const benzersizEk = Date.now() + '-' + Math.round(Math.random() * 1e9);
-    const uzanti = path.extname(file.originalname);
-    cb(null, `evrak-${benzersizEk}${uzanti}`);
-  },
-});
-
-const yukle = multer({
-  storage: depolama,
-  limits: { fileSize: 5 * 1024 * 1024 }, // 5 MB limit
-});
 
 // GET /api/randevu/aktif - Sürücünün aktif randevusunu sorgula
 randevuRouter.get('/aktif', async (req: Request, res: Response): Promise<void> => {
@@ -230,24 +205,34 @@ randevuRouter.post('/iptal/:id', async (req: Request, res: Response): Promise<vo
   }
 });
 
+const SURUCU_BILDIRIM_KOSULU = `(
+  ($1::uuid IS NOT NULL AND tir_id = $1::uuid)
+  OR ($2 <> '' AND LOWER(REPLACE(plaka, ' ', '')) = LOWER(REPLACE($2, ' ', '')))
+)`;
+
+function surucuBildirimParametreleri(tirId: unknown, plaka: unknown): { gecerliTirId: string | null; temizPlaka: string } {
+  const hamTirId = typeof tirId === 'string' ? tirId.trim() : '';
+  const gecerliTirId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(hamTirId) ? hamTirId : null;
+  const temizPlaka = typeof plaka === 'string' ? plaka.trim() : '';
+  return { gecerliTirId, temizPlaka };
+}
+
 // GET /api/randevu/bildirimler - Sürücünün Çağrı ve Mesaj Bildirimleri
 randevuRouter.get('/bildirimler', async (req: Request, res: Response): Promise<void> => {
   try {
-    const { tirId, plaka } = req.query;
+    const { gecerliTirId, temizPlaka } = surucuBildirimParametreleri(req.query.tirId, req.query.plaka);
 
-    if (!tirId && !plaka) {
+    if (!gecerliTirId && !temizPlaka) {
       res.status(400).json({ basarili: false, mesaj: 'tirId veya plaka gereklidir.' });
       return;
     }
 
-    const temizPlaka = plaka ? plaka.toString().trim() : '';
-
     const sonuc = await sorgu(
       `SELECT * FROM bildirimler 
-       WHERE (tir_id = $1 OR LOWER(REPLACE(plaka, ' ', '')) = LOWER(REPLACE($2, ' ', '')))
+       WHERE ${SURUCU_BILDIRIM_KOSULU}
        ORDER BY olusturulma_tarihi DESC 
        LIMIT 30`,
-      [tirId || null, temizPlaka]
+      [gecerliTirId, temizPlaka]
     );
 
     const okunmamisSayisi = sonuc.rows.filter((b) => !b.okundu).length;
@@ -263,14 +248,64 @@ randevuRouter.get('/bildirimler', async (req: Request, res: Response): Promise<v
   }
 });
 
-// POST /api/randevu/bildirim-okundu/:id - Bildirimi Okundu Yap
-randevuRouter.post('/bildirim-okundu/:id', async (req: Request, res: Response): Promise<void> => {
+// POST /api/randevu/bildirimler-hepsini-oku - Sürücünün Tüm Bildirimlerini Okundu Yap
+randevuRouter.post('/bildirimler-hepsini-oku', async (req: Request, res: Response): Promise<void> => {
   try {
-    const { id } = req.params;
-    await sorgu(`UPDATE bildirimler SET okundu = TRUE WHERE id = $1`, [id]);
+    const { gecerliTirId, temizPlaka } = surucuBildirimParametreleri(req.body?.tirId, req.body?.plaka);
+
+    if (!gecerliTirId && !temizPlaka) {
+      res.status(400).json({ basarili: false, mesaj: 'tirId veya plaka gereklidir.' });
+      return;
+    }
+
+    await sorgu(
+      `UPDATE bildirimler 
+       SET okundu = TRUE 
+       WHERE ${SURUCU_BILDIRIM_KOSULU} AND COALESCE(okundu, FALSE) = FALSE`,
+      [gecerliTirId, temizPlaka]
+    );
+
     res.json({ basarili: true });
   } catch (err: any) {
-    res.status(500).json({ basarili: false, mesaj: 'Bildirim güncellenemedi.' });
+    console.error('Toplu bildirim okundu hatası:', err);
+    res.status(500).json({ basarili: false, mesaj: 'Bildirimler okundu olarak işaretlenemedi.' });
+  }
+});
+
+// DELETE /api/randevu/bildirim/:id - Tek Bildirimi Sil
+randevuRouter.delete('/bildirim/:id', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { id } = req.params;
+    await sorgu(`DELETE FROM bildirimler WHERE id = $1`, [id]);
+    res.json({ basarili: true });
+  } catch (err: any) {
+    console.error('Bildirim silme hatası:', err);
+    res.status(500).json({ basarili: false, mesaj: 'Bildirim silinemedi.' });
+  }
+});
+
+// DELETE /api/randevu/bildirimler - Okunanları veya Tüm Bildirimleri Sil
+randevuRouter.delete('/bildirimler', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { gecerliTirId, temizPlaka } = surucuBildirimParametreleri(req.query.tirId, req.query.plaka);
+    const sadeceOkunanlar = req.query.sadeceOkunanlar === 'true';
+
+    if (!gecerliTirId && !temizPlaka) {
+      res.status(400).json({ basarili: false, mesaj: 'tirId veya plaka gereklidir.' });
+      return;
+    }
+
+    const okunduFiltre = sadeceOkunanlar ? 'AND COALESCE(okundu, FALSE) = TRUE' : '';
+    const sonuc = await sorgu(
+      `DELETE FROM bildirimler 
+       WHERE ${SURUCU_BILDIRIM_KOSULU} ${okunduFiltre}`,
+      [gecerliTirId, temizPlaka]
+    );
+
+    res.json({ basarili: true, silinenSayisi: sonuc.rowCount || 0 });
+  } catch (err: any) {
+    console.error('Toplu bildirim silme hatası:', err);
+    res.status(500).json({ basarili: false, mesaj: 'Bildirimler temizlenemedi.' });
   }
 });
 

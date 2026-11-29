@@ -8,6 +8,28 @@ export const kioskRouter = Router();
 kioskRouter.use(kimlikDogrula);
 kioskRouter.use(rolKontrol('KIOSK', 'OPERATOR', 'YONETICI'));
 
+// Saha İçi Tampon Park Alanı Slotları (P-01'den P-10'a kadar 10 slot)
+const PARK_SLOT_SAYISI = 10;
+const PARK_SLOTLARI = Array.from({ length: PARK_SLOT_SAYISI }, (_, i) => `P-${String(i + 1).padStart(2, '0')}`);
+
+// Şehir bazlı boş park yeri bulucu
+async function musaitParkYeriBul(sehir: string): Promise<string | null> {
+  const doluRes = await sorgu(
+    `SELECT park_yeri FROM randevular 
+     WHERE durum = 'SAHADA' 
+       AND park_yeri IS NOT NULL 
+       AND (kalkis_sehri = $1 OR varis_sehri = $1)`,
+    [sehir]
+  );
+  const doluSet = new Set(doluRes.rows.map((r: any) => r.park_yeri));
+  for (const slot of PARK_SLOTLARI) {
+    if (!doluSet.has(slot)) {
+      return slot;
+    }
+  }
+  return null;
+}
+
 // GET /api/kiosk/arac-listesi?sehir=ISTANBUL
 // Hem kalkış yapacakları hem de yolda yaklaşanları ayrı ayrı döner
 kioskRouter.get('/arac-listesi', async (req: Request, res: Response): Promise<void> => {
@@ -21,13 +43,14 @@ kioskRouter.get('/arac-listesi', async (req: Request, res: Response): Promise<vo
 
     const temizSehir = sehir.toString().trim().toUpperCase();
 
-    // 1 & 2. Kalkış ve Yaklaşan araçları sevk irsaliyesi ve QR detaylarıyla paralel olarak çek
+    // 1 & 2. Kalkış ve Yaklaşan araçları sevk irsaliyesi, park yeri ve QR detaylarıyla paralel olarak çek
     const [kalkisRes, yaklasanRes] = await Promise.all([
       sorgu(
         `SELECT id, tir_id, plaka, kalkis_sehri, varis_sehri, 
                 randevu_tarihi, randevu_saati, sofor_ad_soyad, sofor_telefon, 
-                durum, is_gecikme, gecikme_suresi, evrak_yolu, evrak_adi, evrak_durumu, qr_kod, giris_turu,
-                irsaliye_no, yuk_cinsi, tonaj_kg, palet_sayisi, muhur_no, sofor_imzasi, irsaliye_durumu, irsaliye_tarihi
+                durum, is_gecikme, gecikme_suresi, evrak_durumu, qr_kod, giris_turu,
+                irsaliye_no, yuk_cinsi, tonaj_kg, palet_sayisi, muhur_no, sofor_imzasi, irsaliye_durumu, irsaliye_tarihi,
+                park_yeri, park_giris_zamani
          FROM randevular 
          WHERE kalkis_sehri = $1 
            AND durum = 'BEKLEMEDE'
@@ -37,8 +60,9 @@ kioskRouter.get('/arac-listesi', async (req: Request, res: Response): Promise<vo
       sorgu(
         `SELECT id, tir_id, plaka, kalkis_sehri, varis_sehri, 
                 randevu_tarihi, randevu_saati, sofor_ad_soyad, sofor_telefon, 
-                durum, is_gecikme, gecikme_suresi, evrak_yolu, evrak_adi, evrak_durumu, qr_kod, giris_turu,
-                irsaliye_no, yuk_cinsi, tonaj_kg, palet_sayisi, muhur_no, sofor_imzasi, irsaliye_durumu, irsaliye_tarihi
+                durum, is_gecikme, gecikme_suresi, evrak_durumu, qr_kod, giris_turu,
+                irsaliye_no, yuk_cinsi, tonaj_kg, palet_sayisi, muhur_no, sofor_imzasi, irsaliye_durumu, irsaliye_tarihi,
+                park_yeri, park_giris_zamani
          FROM randevular 
          WHERE varis_sehri = $1 
            AND durum = 'YOLDA'
@@ -56,37 +80,6 @@ kioskRouter.get('/arac-listesi', async (req: Request, res: Response): Promise<vo
   } catch (error: any) {
     console.error('Kiosk Araç Listesi Hatası:', error);
     res.status(500).json({ basarili: false, mesaj: 'Kiosk araç listesi alınamadı.' });
-  }
-});
-
-// Eski endpoint uyumluluğu için
-kioskRouter.get('/yaklasan-araclar', async (req: Request, res: Response): Promise<void> => {
-  try {
-    const { sehir } = req.query;
-    if (!sehir) {
-      res.status(400).json({ basarili: false, mesaj: 'Kiosk şehri belirtilmelidir.' });
-      return;
-    }
-    const temizSehir = sehir.toString().trim().toUpperCase();
-
-    const kalkisRes = await sorgu(
-      `SELECT * FROM randevular WHERE kalkis_sehri = $1 AND durum = 'BEKLEMEDE'`,
-      [temizSehir]
-    );
-    const yaklasanRes = await sorgu(
-      `SELECT * FROM randevular WHERE varis_sehri = $1 AND durum = 'YOLDA'`,
-      [temizSehir]
-    );
-
-    res.json({
-      basarili: true,
-      kalkisYapacaklar: kalkisRes.rows,
-      yaklasanAraclar: yaklasanRes.rows,
-      araclar: [...kalkisRes.rows, ...yaklasanRes.rows],
-      toplamBekleyen: kalkisRes.rows.length + yaklasanRes.rows.length,
-    });
-  } catch (error: any) {
-    res.status(500).json({ basarili: false, mesaj: 'Hata oluştu.' });
   }
 });
 
@@ -181,18 +174,32 @@ kioskRouter.post('/giris-kontrol', async (req: Request, res: Response): Promise<
         console.warn('Saat kontrolü atlandı:', e);
       }
 
-      // Tır kalkış terminalinde sahaya kabul edilir -> Durum SAHADA olur!
+      // 1. Boş park yeri tahsisi kontrolü (Kapasite kuralı: 10 araç)
+      const musaitPark = await musaitParkYeriBul(temizKioskSehir);
+      if (!musaitPark) {
+        res.status(400).json({
+          basarili: false,
+          durumTipi: 'SAHA_DOLU',
+          sahaDolu: true,
+          mesaj: `⚠️ Saha Park Kapasitesi Dolu (10/10)! ${temizKioskSehir} terminalindeki tüm tampon bekleme alanları meşguldür. Lütfen dış bekleme cebinde sıranızı bekleyiniz. Araç çıktığında otomatik çağrılacaksınız.`,
+        });
+        return;
+      }
+
+      // Tır kalkış terminalinde sahaya kabul edilir -> Durum SAHADA olur, park yeri tahsis edilir!
       // Operatör "Yüklenecek" olarak görür, rampaya atar ve yükleme bittikten sonra YOLDA yapar.
       const guncelRandevuRes = await sorgu(
         `UPDATE randevular 
          SET durum = 'SAHADA', 
+             park_yeri = $1,
+             park_giris_zamani = NOW(),
              kiosk_giris_saati = NOW(),
-             is_gecikme = $1,
-             gecikme_suresi = $2,
+             is_gecikme = $2,
+             gecikme_suresi = $3,
              giris_turu = COALESCE(giris_turu, 'NORMAL')
-         WHERE id = $3
+         WHERE id = $4
          RETURNING *`,
-        [isGecikme, gecikmeDakika, randevu.id]
+        [musaitPark, isGecikme, gecikmeDakika, randevu.id]
       );
 
       const guncelRandevu = guncelRandevuRes.rows[0];
@@ -202,7 +209,8 @@ kioskRouter.post('/giris-kontrol', async (req: Request, res: Response): Promise<
           basarili: true,
           durumTipi: 'GECIKMELI',
           asama: 'KALKIS',
-          mesaj: `Giriş yapıldı fakat 30 dakikalık tolerans süresini aştığınız için 'Gecikme İhlali' (${gecikmeDakika} dk) kaydedildi. Yükleme için ${temizKioskSehir} sahasına kabul edildi. Operatör yükleme rampası atayacaktır.`,
+          parkYeri: musaitPark,
+          mesaj: `Giriş yapıldı fakat 30 dakikalık tolerans süresini aştığınız için 'Gecikme İhlali' (${gecikmeDakika} dk) kaydedildi. Lütfen ${musaitPark} nolu bekleme cebine park ediniz. Operatör yükleme rampası atayacaktır.`,
           randevu: guncelRandevu,
           gecikmeDakika,
         });
@@ -211,7 +219,8 @@ kioskRouter.post('/giris-kontrol', async (req: Request, res: Response): Promise<
           basarili: true,
           durumTipi: 'VAKTINDE',
           asama: 'KALKIS',
-          mesaj: `Saha girişi onaylandı! ${temizPlaka} aracı yükleme için ${temizKioskSehir} sahasına kabul edildi. Lütfen operatörün yükleme rampası atamasını bekleyin.`,
+          parkYeri: musaitPark,
+          mesaj: `Saha girişi onaylandı! ${temizPlaka} aracı ${musaitPark} nolu bekleme alanına yönlendirildi. Lütfen aracınızı ${musaitPark} cebine park edip operatör çağrısını bekleyin.`,
           randevu: guncelRandevu,
         });
       }
@@ -242,22 +251,37 @@ kioskRouter.post('/giris-kontrol', async (req: Request, res: Response): Promise<
         return;
       }
 
+      // Boş park yeri tahsisi kontrolü (Kapasite kuralı: 10 araç)
+      const musaitPark = await musaitParkYeriBul(temizKioskSehir);
+      if (!musaitPark) {
+        res.status(400).json({
+          basarili: false,
+          durumTipi: 'SAHA_DOLU',
+          sahaDolu: true,
+          mesaj: `⚠️ Saha Park Kapasitesi Dolu (10/10)! ${temizKioskSehir} terminalindeki tüm tampon bekleme alanları doludur. Lütfen dış bekleme cebinde bekleyiniz.`,
+        });
+        return;
+      }
+
       // Tır yolda ve hedef şehir Kiosk'una vardı -> Durum SAHADA olur!
       const guncelRandevuRes = await sorgu(
         `UPDATE randevular 
          SET durum = 'SAHADA', 
+             park_yeri = $1,
+             park_giris_zamani = NOW(),
              kiosk_giris_saati = NOW(),
              giris_turu = COALESCE(giris_turu, 'NORMAL')
-         WHERE id = $1
+         WHERE id = $2
          RETURNING *`,
-        [randevu.id]
+        [musaitPark, randevu.id]
       );
 
       res.json({
         basarili: true,
         durumTipi: 'VAKTINDE',
         asama: 'VARIS',
-        mesaj: `Varış onaylandı! ${temizKioskSehir} terminal sahasına giriş yapıldı. Lütfen operatörün boşaltma rampası atamasını bekleyin.`,
+        parkYeri: musaitPark,
+        mesaj: `Varış onaylandı! ${temizKioskSehir} terminal sahasında ${musaitPark} nolu bekleme cebi tahsis edildi. Lütfen park edip operatörün boşaltma rampası atamasını bekleyin.`,
         randevu: guncelRandevuRes.rows[0],
       });
       return;
@@ -348,23 +372,37 @@ kioskRouter.post('/qr-oku', async (req: Request, res: Response): Promise<void> =
     // 2. Şehir ve Kapı Doğrulaması
     // Durum A: Kalkış Yapacak Şehirde (Yük Alma / Boş Giriş - BEKLEMEDE -> SAHADA)
     if (randevu.kalkis_sehri === temizKioskSehir && randevu.durum === 'BEKLEMEDE') {
+      const musaitPark = await musaitParkYeriBul(temizKioskSehir);
+      if (!musaitPark) {
+        res.status(400).json({
+          basarili: false,
+          durumTipi: 'SAHA_DOLU',
+          sahaDolu: true,
+          mesaj: `⚠️ Saha Park Kapasitesi Dolu (10/10)! ${temizKioskSehir} terminalindeki tüm bekleme peronları meşguldür. Lütfen dış güvenlik cebinde bekleyiniz.`,
+        });
+        return;
+      }
+
       const guncelle = await sorgu(
         `UPDATE randevular 
          SET durum = 'SAHADA', 
+             park_yeri = $1,
+             park_giris_zamani = NOW(),
              kiosk_giris_saati = NOW(), 
              giris_turu = 'QR_OTOMATIK' 
-         WHERE id = $1 
+         WHERE id = $2 
          RETURNING *`,
-        [randevu.id]
+        [musaitPark, randevu.id]
       );
 
       res.json({
         basarili: true,
         durumTipi: 'KALKIS_KABUL_EDILDI',
-        mesaj: `✓ Randevu Doğrulandı! ${randevu.plaka} tırı yükleme operasyonu için ${temizKioskSehir} sahasına kabul edildi. Otomatik bariyer açılıyor.`,
+        parkYeri: musaitPark,
+        mesaj: `✓ Randevu Doğrulandı! ${randevu.plaka} tırı yükleme operasyonu için kabul edildi. Tahsis Edilen Park Yeri: ${musaitPark}. Otomatik bariyer açılıyor.`,
         randevu: guncelle.rows[0],
         hedefTerminal: randevu.varis_sehri,
-        rampaYonlendirmesi: `${temizKioskSehir} Saha Bekleme Alanına Geçiniz. Operatör yükleme rampası atayacaktır.`,
+        rampaYonlendirmesi: `${musaitPark} nolu Saha Park Alanına Geçiniz. Operatör yükleme rampası atayacaktır.`,
         guvenlikYonergesi: 'Saha içi hız sınırı 20 km/s. Yükleme öncesi araç takozunu takınız ve reflektörlü yelek giyiniz.',
       });
       return;
@@ -406,14 +444,27 @@ kioskRouter.post('/qr-oku', async (req: Request, res: Response): Promise<void> =
         return;
       }
 
+      const musaitPark = await musaitParkYeriBul(temizKioskSehir);
+      if (!musaitPark) {
+        res.status(400).json({
+          basarili: false,
+          durumTipi: 'SAHA_DOLU',
+          sahaDolu: true,
+          mesaj: `⚠️ Saha Park Kapasitesi Dolu (10/10)! ${temizKioskSehir} terminalindeki tüm tampon bekleme alanları meşguldür. Lütfen dış bekleme cebinde bekleyiniz.`,
+        });
+        return;
+      }
+
       const guncelle = await sorgu(
         `UPDATE randevular 
          SET durum = 'SAHADA', 
+             park_yeri = $1,
+             park_giris_zamani = NOW(),
              kiosk_giris_saati = NOW(), 
              giris_turu = 'QR_OTOMATIK' 
-         WHERE id = $1 
+         WHERE id = $2 
          RETURNING *`,
-        [randevu.id]
+        [musaitPark, randevu.id]
       );
 
       const irsaliyeMetni = randevu.irsaliye_no ? `[${randevu.irsaliye_no}]` : '';
@@ -422,9 +473,11 @@ kioskRouter.post('/qr-oku', async (req: Request, res: Response): Promise<void> =
       res.json({
         basarili: true,
         durumTipi: 'VARIS_KABUL_EDILDI',
-        mesaj: `✓ ${randevu.kalkis_sehri} Çıkışlı Sevk İrsaliyesi ${irsaliyeMetni} Doğrulandı! Yük: ${yukMetni} (Mühür: ${randevu.muhur_no || 'Tam'}) • Sürücü e-İmza Onaylı. ${temizKioskSehir} terminaline kabul edildi. Otomatik bariyer açılıyor.`,
+        parkYeri: musaitPark,
+        mesaj: `✓ ${randevu.kalkis_sehri} Çıkışlı Sevk İrsaliyesi ${irsaliyeMetni} Doğrulandı! Yük: ${yukMetni} (Mühür: ${randevu.muhur_no || 'Tam'}) • Sürücü e-İmza Onaylı. Tahsis Edilen Park Yeri: ${musaitPark}. Otomatik bariyer açılıyor.`,
         randevu: guncelle.rows[0],
-        rampaYonlendirmesi: `${temizKioskSehir} Saha Bekleme Alanına Geçiniz. Operatör boşaltma rampası atayacaktır.`,
+        hedefTerminal: randevu.varis_sehri,
+        rampaYonlendirmesi: `${musaitPark} nolu Saha Park Alanına Geçiniz. Operatör boşaltma rampası atayacaktır.`,
         guvenlikYonergesi: 'Saha içi hız sınırı 20 km/s. Baret ve reflektörlü yelek takılması zorunludur.',
       });
       return;
@@ -439,30 +492,5 @@ kioskRouter.post('/qr-oku', async (req: Request, res: Response): Promise<void> =
   } catch (error: any) {
     console.error('Kiosk QR Okuma Hatası:', error);
     res.status(500).json({ basarili: false, mesaj: 'QR okuma işlemi sırasında sunucu hatası oluştu.' });
-  }
-});
-
-// POST /api/kiosk/evrak-onayla/:id - Kiosk Görevlisinin Evrakı Onaylaması
-kioskRouter.post('/evrak-onayla/:id', async (req: Request, res: Response): Promise<void> => {
-  try {
-    const { id } = req.params;
-    const sonuc = await sorgu(
-      `UPDATE randevular SET evrak_durumu = 'ONAYLANDI' WHERE id = $1 RETURNING *`,
-      [id]
-    );
-
-    if (sonuc.rows.length === 0) {
-      res.status(404).json({ basarili: false, mesaj: 'Randevu kaydı bulunamadı.' });
-      return;
-    }
-
-    res.json({
-      basarili: true,
-      mesaj: `${sonuc.rows[0].plaka} tırının sevk evrakı onaylandı.`,
-      randevu: sonuc.rows[0],
-    });
-  } catch (error: any) {
-    console.error('Evrak Onay Hatası:', error);
-    res.status(500).json({ basarili: false, mesaj: 'Evrak onaylanamadı.' });
   }
 });

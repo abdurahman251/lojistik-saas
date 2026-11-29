@@ -33,15 +33,16 @@ operatorRouter.get('/durum', async (req: Request, res: Response): Promise<void> 
          ORDER BY r.numara ASC`,
         [temizSehir]
       ),
-      // 2. Sahada Bekleyen Tırlar
+      // 2. Sahada Bekleyen Tırlar (Park Yeri ve Yük Detaylarıyla)
       sorgu(
         `SELECT id, tir_id, plaka, kalkis_sehri, varis_sehri, 
                 randevu_tarihi, randevu_saati, sofor_ad_soyad, sofor_telefon, 
-                durum, kiosk_giris_saati, is_gecikme
+                durum, kiosk_giris_saati, is_gecikme,
+                park_yeri, park_giris_zamani, yuk_cinsi, tonaj_kg, palet_sayisi, irsaliye_no, irsaliye_durumu
          FROM randevular 
          WHERE (varis_sehri = $1 OR kalkis_sehri = $1)
            AND durum = 'SAHADA'
-         ORDER BY kiosk_giris_saati ASC NULLS LAST, olusturulma_tarihi ASC`,
+         ORDER BY park_giris_zamani ASC NULLS LAST, kiosk_giris_saati ASC NULLS LAST, olusturulma_tarihi ASC`,
         [temizSehir]
       ),
       // 3. Yoldaki Araçlar
@@ -67,17 +68,32 @@ operatorRouter.get('/durum', async (req: Request, res: Response): Promise<void> 
     const musaitRampaSayisi = 8 - doluRampaSayisi;
     const dolulukYuzdesi = Math.round((doluRampaSayisi / 8) * 100);
 
+    // 10 Slotluk Saha İçi Tampon Park Alanı Matrisi
+    const PARK_SLOTLARI = Array.from({ length: 10 }, (_, i) => `P-${String(i + 1).padStart(2, '0')}`);
+    const parkSahasi = PARK_SLOTLARI.map((slotNo) => {
+      const randevu = sahadaRes.rows.find((r: any) => r.park_yeri === slotNo);
+      return {
+        slotNo,
+        doluMu: !!randevu,
+        randevu: randevu || null,
+      };
+    });
+    const parkDoluSayisi = parkSahasi.filter((p) => p.doluMu).length;
+
     res.json({
       basarili: true,
       sehir: temizSehir,
       istatistikler: {
         sahadaSayisi: sahadaRes.rows.length,
+        parkDoluSayisi,
+        parkKapasite: 10,
         doluRampaSayisi,
         musaitRampaSayisi,
         yoldaSayisi: yoldaRes.rows.length,
         dolulukYuzdesi,
         ihlalSayisi: ihlallerRes.rows.length,
       },
+      parkSahasi,
       rampalar: rampalarRes.rows,
       sahadakiTirlar: sahadaRes.rows,
       yoldakiTirlar: yoldaRes.rows,
@@ -136,14 +152,15 @@ operatorRouter.post('/rampa-ata', async (req: Request, res: Response): Promise<v
       [randevuId, tip, rampaId]
     );
 
-    // 2. Randevu durumunu OPERASYONDA yap ve çağrı bilgilerini mühürle
+    // 2. Randevu durumunu OPERASYONDA yap, park cebini boşa çıkar ve çağrı bilgilerini mühürle
     await sorgu(
       `UPDATE randevular 
        SET durum = 'OPERASYONDA',
            atanan_rampa_id = $2,
            atanan_rampa_adi = $3,
            rampa_cagri_zamani = NOW(),
-           cagri_durumu = 'CAGRILDI'
+           cagri_durumu = 'CAGRILDI',
+           park_yeri = NULL
        WHERE id = $1`,
       [randevuId, rampaId, rampa.ad]
     );

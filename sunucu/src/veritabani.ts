@@ -28,7 +28,9 @@ async function semaHazirla() {
         ADD COLUMN IF NOT EXISTS muhur_no VARCHAR(50),
         ADD COLUMN IF NOT EXISTS sofor_imzasi TEXT,
         ADD COLUMN IF NOT EXISTS irsaliye_tarihi TIMESTAMP WITH TIME ZONE,
-        ADD COLUMN IF NOT EXISTS irsaliye_durumu VARCHAR(30) DEFAULT 'YOK';
+        ADD COLUMN IF NOT EXISTS irsaliye_durumu VARCHAR(30) DEFAULT 'YOK',
+        ADD COLUMN IF NOT EXISTS park_yeri VARCHAR(20),
+        ADD COLUMN IF NOT EXISTS park_giris_zamani TIMESTAMP WITH TIME ZONE;
     `);
     console.log('✓ Supabase randevular tablosu irsaliye ve e-imza sütunları hazır.');
   } catch (err: any) {

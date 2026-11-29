@@ -24,7 +24,8 @@ import {
   FileText,
   ClipboardCheck,
   Scale,
-  ShieldCheck
+  ShieldCheck,
+  SquareParking
 } from 'lucide-react';
 
 export interface KullaniciBilgisi {
@@ -65,6 +66,17 @@ interface RandevuVerisi {
   cikis_zamani?: string | null;
   kiosk_giris_saati?: string | null;
   is_gecikme?: boolean;
+  park_yeri?: string | null;
+  park_giris_zamani?: string | null;
+  yuk_cinsi?: string | null;
+  tonaj_kg?: number | null;
+  palet_sayisi?: number | null;
+}
+
+interface ParkSlotVerisi {
+  slotNo: string;
+  doluMu: boolean;
+  randevu: RandevuVerisi | null;
 }
 
 interface IhlalVerisi {
@@ -100,11 +112,15 @@ export default function OperatorPaneli({ kullanici, onCikis }: OperatorPaneliPro
   const [saatMetni, setSaatMetni] = useState('');
   const [rampalar, setRampalar] = useState<RampaVerisi[]>([]);
   const [sahadakiTirlar, setSahadakiTirlar] = useState<RandevuVerisi[]>([]);
+  const [parkSahasi, setParkSahasi] = useState<ParkSlotVerisi[]>([]);
+  const [parkModalAcik, setParkModalAcik] = useState(false);
   const [yoldakiTirlar, setYoldakiTirlar] = useState<RandevuVerisi[]>([]);
   const [ihlaller, setIhlaller] = useState<IhlalVerisi[]>([]);
   
   const [istatistikler, setIstatistikler] = useState({
     sahadaSayisi: 0,
+    parkDoluSayisi: 0,
+    parkKapasite: 10,
     doluRampaSayisi: 0,
     musaitRampaSayisi: 8,
     yoldaSayisi: 0,
@@ -150,18 +166,21 @@ export default function OperatorPaneli({ kullanici, onCikis }: OperatorPaneliPro
   }, []);
 
   // Saha Durumunu Çek
-  const durumGetir = async () => {
+  const durumGetir = async (sessiz: boolean = false) => {
     try {
-      setYukleniyor(true);
+      if (!sessiz) setYukleniyor(true);
       const res = await authFetch(`/api/operator/durum?sehir=${operatorSehir}`);
       const data = await res.json();
       if (data.basarili) {
         setRampalar(data.rampalar || []);
         setSahadakiTirlar(data.sahadakiTirlar || []);
+        setParkSahasi(data.parkSahasi || []);
         setYoldakiTirlar(data.yoldakiTirlar || []);
         setIhlaller(data.ihlaller || []);
         setIstatistikler(data.istatistikler || {
           sahadaSayisi: 0,
+          parkDoluSayisi: 0,
+          parkKapasite: 10,
           doluRampaSayisi: 0,
           musaitRampaSayisi: 8,
           yoldaSayisi: 0,
@@ -172,13 +191,13 @@ export default function OperatorPaneli({ kullanici, onCikis }: OperatorPaneliPro
     } catch (err) {
       console.error('Operatör durumu getirme hatası:', err);
     } finally {
-      setYukleniyor(false);
+      if (!sessiz) setYukleniyor(false);
     }
   };
 
   useEffect(() => {
-    durumGetir();
-    const periyodik = setInterval(durumGetir, 8000);
+    durumGetir(false);
+    const periyodik = setInterval(() => durumGetir(true), 2500);
     return () => clearInterval(periyodik);
   }, [operatorSehir]);
 
@@ -357,9 +376,25 @@ export default function OperatorPaneli({ kullanici, onCikis }: OperatorPaneliPro
             </div>
           </div>
 
-          {/* Sağ: İhlal Uyarısı, Saat ve Çıkış */}
-          <div className="flex items-center gap-2.5 sm:gap-4">
+          {/* Sağ: İhlal Uyarısı, Park Sahası, Saat ve Çıkış */}
+          <div className="flex items-center gap-2 sm:gap-3">
             
+            {/* Saha İçi Tampon Park Butonu (Apple Minimalist Pill) */}
+            <button
+              type="button"
+              onClick={() => setParkModalAcik(true)}
+              className="group flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-100 hover:bg-slate-200/80 text-slate-700 text-xs font-medium transition-all duration-200 border border-slate-200/60 shadow-2xs active:scale-95 cursor-pointer"
+              title="Saha Tampon Park Alanı"
+            >
+              <div className="w-5 h-5 rounded-full bg-blue-600 text-white flex items-center justify-center font-bold text-[10px]">
+                P
+              </div>
+              <span className="hidden sm:inline font-medium text-slate-800">Tampon Park</span>
+              <span className="text-[11px] font-semibold text-slate-500 bg-white px-2 py-0.5 rounded-full shadow-2xs border border-slate-200/50">
+                {parkSahasi.filter(p => p.doluMu).length}/10
+              </span>
+            </button>
+
             {/* İhlal Uyarı Butonu (Eğer ihlal varsa kırmızı uyarı verir) */}
             <button
               type="button"
@@ -386,7 +421,7 @@ export default function OperatorPaneli({ kullanici, onCikis }: OperatorPaneliPro
 
             {/* Yenile Butonu */}
             <button
-              onClick={durumGetir}
+              onClick={() => durumGetir(false)}
               title="Saha Verilerini Güncelle"
               className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 hover:text-slate-900 transition cursor-pointer shadow-2xs"
             >
@@ -494,21 +529,30 @@ export default function OperatorPaneli({ kullanici, onCikis }: OperatorPaneliPro
             <p className="text-[10px] text-blue-700 font-semibold mt-1">Yükleme & Boşaltma</p>
           </div>
 
-          {/* 3. Sahada Bekleyen Tırlar (Kehribar) */}
-          <div className="bg-gradient-to-b from-amber-50/60 to-white rounded-2xl p-4 border border-amber-200 shadow-xs relative overflow-hidden">
+          {/* 3. Sahada Bekleyen Tırlar (Kehribar - Tıklanabilir Park Sahası) */}
+          <div 
+            onClick={() => setParkModalAcik(true)}
+            className="bg-gradient-to-b from-amber-50/60 to-white rounded-2xl p-4 border border-amber-200 shadow-xs relative overflow-hidden cursor-pointer hover:border-amber-400 hover:shadow-md transition group"
+          >
             <div className="flex items-center justify-between mb-1.5">
               <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800">
                 Sahada Bekleyen
               </span>
-              <Truck className="w-4 h-4 text-amber-600" />
+              <div className="flex items-center gap-1 text-amber-600">
+                <SquareParking className="w-4 h-4" />
+                <ChevronRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
+              </div>
             </div>
             <div className="flex items-baseline gap-1">
               <span className="text-2xl font-extrabold font-mono text-slate-900">
                 {istatistikler.sahadaSayisi}
               </span>
-              <span className="text-xs text-slate-400 font-medium">Araç Kuyrukta</span>
+              <span className="text-xs text-slate-400 font-medium">/ 10 Peron</span>
             </div>
-            <p className="text-[10px] text-amber-700 font-semibold mt-1">Kiosk kapı onaylı</p>
+            <p className="text-[10px] text-amber-700 font-semibold mt-1 flex items-center justify-between">
+              <span>Tampon Park (P-01 • P-10)</span>
+              <span className="underline font-bold">Haritayı Aç ➔</span>
+            </p>
           </div>
 
           {/* 4. Yoldaki Seferler (Menekşe) */}
@@ -559,7 +603,7 @@ export default function OperatorPaneli({ kullanici, onCikis }: OperatorPaneliPro
 
         {/* ================= 3. RAMPA İSTASYONLARI (8 PERON - DOCKING BAYS) ================= */}
         <div className="space-y-3.5">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <div className="w-2.5 h-2.5 rounded-full bg-blue-600" />
               <h2 className="text-sm sm:text-base font-bold text-slate-900 tracking-tight">
@@ -567,21 +611,38 @@ export default function OperatorPaneli({ kullanici, onCikis }: OperatorPaneliPro
               </h2>
             </div>
 
-            {sahadakiTirlar.length > 0 && (
+            <div className="flex items-center gap-2.5">
+              {/* Saha İçi Tampon Park Sahasını Aç Butonu (Apple Minimalist Pill) */}
               <button
                 type="button"
-                onClick={() => {
-                  const bosRampa = rampalar.find(r => r.durum === 'BOS');
-                  if (bosRampa) setSecilenRampa(bosRampa);
-                  setSecilenTir(sahadakiTirlar[0]);
-                  setAtamaModalAcik(true);
-                }}
-                className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs"
+                onClick={() => setParkModalAcik(true)}
+                className="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white hover:bg-slate-50 border border-slate-200/80 shadow-2xs text-xs font-medium text-slate-700 transition cursor-pointer active:scale-95"
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Kuyruktan Tır Ata</span>
+                <div className="w-5 h-5 rounded-full bg-blue-600 text-white flex items-center justify-center font-bold text-[10px]">
+                  P
+                </div>
+                <span>Saha Park Alanı</span>
+                <span className="bg-slate-100 text-slate-700 text-[11px] font-semibold px-2 py-0.5 rounded-full">
+                  {parkSahasi.filter(p => p.doluMu).length}/10 Dolu
+                </span>
               </button>
-            )}
+
+              {sahadakiTirlar.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const bosRampa = rampalar.find(r => r.durum === 'BOS');
+                    if (bosRampa) setSecilenRampa(bosRampa);
+                    setSecilenTir(sahadakiTirlar[0]);
+                    setAtamaModalAcik(true);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Kuyruktan Tır Ata</span>
+                </button>
+              )}
+            </div>
           </div>
 
           {/* 8 Rampa Grid */}
@@ -828,6 +889,12 @@ export default function OperatorPaneli({ kullanici, onCikis }: OperatorPaneliPro
                                 {tir.plaka}
                               </span>
                             </div>
+
+                            {tir.park_yeri && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-black bg-blue-100 text-blue-800 border border-blue-200">
+                                🅿️ {tir.park_yeri}
+                              </span>
+                            )}
 
                             <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${
                               isIncoming ? 'bg-blue-100 text-blue-800' : 'bg-emerald-100 text-emerald-800'
@@ -1089,7 +1156,7 @@ export default function OperatorPaneli({ kullanici, onCikis }: OperatorPaneliPro
                   <option value="">Tır Seçin</option>
                   {sahadakiTirlar.map((t) => (
                     <option key={t.id} value={t.id}>
-                      {t.plaka} — {t.sofor_ad_soyad} ({t.kalkis_sehri} → {t.varis_sehri})
+                      {t.park_yeri ? `[${t.park_yeri}] ` : ''}{t.plaka} — {t.sofor_ad_soyad} ({t.kalkis_sehri} → {t.varis_sehri})
                     </option>
                   ))}
                 </select>
@@ -1334,6 +1401,308 @@ export default function OperatorPaneli({ kullanici, onCikis }: OperatorPaneliPro
               </div>
 
             </form>
+
+          </div>
+        </div>
+      )}
+
+      {/* ================= APPLE-STYLE MINIMALIST SAHA TAMPON PARKI MODALI ================= */}
+      {parkModalAcik && (
+        <div className="fixed inset-0 z-50 bg-slate-900/30 backdrop-blur-md flex items-center justify-center p-4 sm:p-6 overflow-y-auto animate-fade-in">
+          <div className="bg-white text-slate-800 rounded-3xl max-w-5xl w-full border border-slate-200/80 shadow-2xl overflow-hidden my-auto relative">
+            
+            {/* Üst Bar / Kontrol Başlığı */}
+            <div className="bg-white border-b border-slate-100 px-6 sm:px-8 py-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-3.5">
+                <div className="w-10 h-10 rounded-2xl bg-slate-100 border border-slate-200/60 text-blue-600 flex items-center justify-center shrink-0">
+                  <SquareParking className="w-5 h-5 stroke-[2.2]" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-base sm:text-lg font-semibold text-slate-900 tracking-tight">
+                      Saha Tampon Parkı
+                    </h3>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-100 text-slate-600 border border-slate-200/60">
+                      10 Peron
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {terminalBilgisi.ad} • Giriş yapan araçların rampa öncesi bekleme ve çağrı alanı
+                  </p>
+                </div>
+              </div>
+
+              {/* Doluluk İstatistikleri & Kapat Butonu */}
+              <div className="flex items-center gap-3 self-end sm:self-center">
+                <div className="flex items-center gap-2 bg-slate-50 border border-slate-200/70 px-3.5 py-1.5 rounded-full text-xs font-medium text-slate-700">
+                  <span className={`w-2 h-2 rounded-full ${
+                    parkSahasi.filter(p => p.doluMu).length >= 10
+                      ? 'bg-red-500'
+                      : parkSahasi.filter(p => p.doluMu).length > 0
+                      ? 'bg-blue-600'
+                      : 'bg-emerald-500'
+                  }`} />
+                  <span>
+                    {parkSahasi.filter(p => p.doluMu).length} / 10 Dolu
+                  </span>
+                  <span className="text-[11px] text-slate-400 border-l border-slate-200 pl-2">
+                    %{Math.round((parkSahasi.filter(p => p.doluMu).length / 10) * 100)}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setParkModalAcik(false)}
+                  className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-400 hover:text-slate-700 flex items-center justify-center transition cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Park Alanı İçeriği */}
+            <div className="p-6 sm:p-8 space-y-5 bg-[#fbfbfd]">
+              
+              {/* 1. KUZEY PERONLARI (P-01 • P-05) */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs font-medium text-slate-400 px-1">
+                  <span>Kuzey Peronları (P-01 — P-05)</span>
+                  <span className="text-[11px]">Ön Hat</span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-5 gap-3.5">
+                  {parkSahasi.slice(0, 5).map((slot) => {
+                    const arac = slot.randevu;
+                    const doluMu = slot.doluMu && arac;
+
+                    return (
+                      <div
+                        key={slot.slotNo}
+                        className={`rounded-2xl p-4 flex flex-col justify-between transition-all min-h-[175px] ${
+                          doluMu
+                            ? 'bg-white border border-blue-200 shadow-sm ring-1 ring-blue-500/10'
+                            : 'bg-white/80 border border-slate-200/80 shadow-2xs hover:border-slate-300'
+                        }`}
+                      >
+                        {/* Peron Numarası ve Rozet */}
+                        <div className="flex items-center justify-between">
+                          <span className={`text-sm font-semibold font-mono tracking-tight ${
+                            doluMu ? 'text-slate-900' : 'text-slate-400'
+                          }`}>
+                            {slot.slotNo}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
+                            doluMu 
+                              ? 'bg-blue-50 text-blue-700 border border-blue-200/60' 
+                              : 'bg-slate-100 text-slate-500 border border-slate-200/60'
+                          }`}>
+                            {doluMu ? 'Bekliyor' : 'Müsait'}
+                          </span>
+                        </div>
+
+                        {/* Orta: Araç Detayı veya Boş Peron */}
+                        {doluMu ? (
+                          <div className="space-y-2 my-2">
+                            {/* TR Plaka */}
+                            <div className="flex items-center rounded-lg border border-slate-200 bg-slate-50 overflow-hidden w-fit mx-auto shadow-2xs">
+                              <span className="bg-[#003399] text-white text-[8px] font-extrabold px-1.5 py-1">
+                                TR
+                              </span>
+                              <span className="px-2 py-0.5 text-xs font-mono font-bold text-slate-900 tracking-wider">
+                                {arac.plaka}
+                              </span>
+                            </div>
+
+                            {/* Şoför & Yük */}
+                            <div className="text-center">
+                              <div className="text-xs font-semibold text-slate-900 truncate">
+                                {arac.sofor_ad_soyad || 'Sürücü'}
+                              </div>
+                              <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                                {arac.yuk_cinsi || 'Genel Kargo'}
+                              </div>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="my-auto text-center py-3 text-slate-300 space-y-1">
+                            <SquareParking className="w-6 h-6 mx-auto stroke-[1.5]" />
+                            <div className="text-[11px] font-medium text-slate-400">
+                              Boş Peron
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Alt Buton: Rampaya Çağır */}
+                        {doluMu ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const bosRampa = rampalar.find(r => r.durum === 'BOS');
+                              if (bosRampa) setSecilenRampa(bosRampa);
+                              setSecilenTir(arac);
+                              setParkModalAcik(false);
+                              setAtamaModalAcik(true);
+                            }}
+                            className="w-full py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-medium text-xs shadow-xs transition flex items-center justify-center gap-1.5 cursor-pointer active:scale-98"
+                          >
+                            <span>Rampaya Çağır</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        ) : (
+                          <div className="text-[10px] text-slate-300 text-center font-mono py-1">
+                            Hazır
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* ORTA: MINIMALIST SAHA AKIŞ HATTI */}
+              <div className="py-1">
+                <div className="rounded-xl bg-white border border-slate-200/70 py-2.5 px-4 flex items-center justify-between text-xs text-slate-500 shadow-2xs">
+                  <div className="flex items-center gap-2 text-slate-600 font-medium">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                    <span>Kiosk Giriş Hattı</span>
+                  </div>
+
+                  <div className="flex items-center gap-2 text-slate-400 text-[11px]">
+                    <span className="hidden sm:inline">─────────</span>
+                    <span>Saha İçi Transit Koridoru (20 km/s)</span>
+                    <span className="hidden sm:inline">─────────</span>
+                  </div>
+
+                  <div className="flex items-center gap-2 text-slate-600 font-medium">
+                    <span>Rampa Sevk Hattı</span>
+                    <span className="w-1.5 h-1.5 rounded-full bg-blue-600" />
+                  </div>
+                </div>
+              </div>
+
+              {/* 2. GÜNEY PERONLARI (P-06 • P-10) */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs font-medium text-slate-400 px-1">
+                  <span>Güney Peronları (P-06 — P-10)</span>
+                  <span className="text-[11px]">Arka Hat</span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-5 gap-3.5">
+                  {parkSahasi.slice(5, 10).map((slot) => {
+                    const arac = slot.randevu;
+                    const doluMu = slot.doluMu && arac;
+
+                    return (
+                      <div
+                        key={slot.slotNo}
+                        className={`rounded-2xl p-4 flex flex-col justify-between transition-all min-h-[175px] ${
+                          doluMu
+                            ? 'bg-white border border-blue-200 shadow-sm ring-1 ring-blue-500/10'
+                            : 'bg-white/80 border border-slate-200/80 shadow-2xs hover:border-slate-300'
+                        }`}
+                      >
+                        {/* Peron Numarası ve Rozet */}
+                        <div className="flex items-center justify-between">
+                          <span className={`text-sm font-semibold font-mono tracking-tight ${
+                            doluMu ? 'text-slate-900' : 'text-slate-400'
+                          }`}>
+                            {slot.slotNo}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
+                            doluMu 
+                              ? 'bg-blue-50 text-blue-700 border border-blue-200/60' 
+                              : 'bg-slate-100 text-slate-500 border border-slate-200/60'
+                          }`}>
+                            {doluMu ? 'Bekliyor' : 'Müsait'}
+                          </span>
+                        </div>
+
+                        {/* Orta: Araç Detayı veya Boş Peron */}
+                        {doluMu ? (
+                          <div className="space-y-2 my-2">
+                            {/* TR Plaka */}
+                            <div className="flex items-center rounded-lg border border-slate-200 bg-slate-50 overflow-hidden w-fit mx-auto shadow-2xs">
+                              <span className="bg-[#003399] text-white text-[8px] font-extrabold px-1.5 py-1">
+                                TR
+                              </span>
+                              <span className="px-2 py-0.5 text-xs font-mono font-bold text-slate-900 tracking-wider">
+                                {arac.plaka}
+                              </span>
+                            </div>
+
+                            {/* Şoför & Yük */}
+                            <div className="text-center">
+                              <div className="text-xs font-semibold text-slate-900 truncate">
+                                {arac.sofor_ad_soyad || 'Sürücü'}
+                              </div>
+                              <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                                {arac.yuk_cinsi || 'Genel Kargo'}
+                              </div>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="my-auto text-center py-3 text-slate-300 space-y-1">
+                            <SquareParking className="w-6 h-6 mx-auto stroke-[1.5]" />
+                            <div className="text-[11px] font-medium text-slate-400">
+                              Boş Peron
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Alt Buton: Rampaya Çağır */}
+                        {doluMu ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const bosRampa = rampalar.find(r => r.durum === 'BOS');
+                              if (bosRampa) setSecilenRampa(bosRampa);
+                              setSecilenTir(arac);
+                              setParkModalAcik(false);
+                              setAtamaModalAcik(true);
+                            }}
+                            className="w-full py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-medium text-xs shadow-xs transition flex items-center justify-center gap-1.5 cursor-pointer active:scale-98"
+                          >
+                            <span>Rampaya Çağır</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        ) : (
+                          <div className="text-[10px] text-slate-300 text-center font-mono py-1">
+                            Hazır
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+            </div>
+
+            {/* Alt Kapat & Açıklama Çubuğu */}
+            <div className="bg-white border-t border-slate-100 px-6 sm:px-8 py-4 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
+              <div className="flex items-center gap-4 flex-wrap">
+                <span className="flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-slate-300" />
+                  <span>Boş Peron</span>
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-blue-600" />
+                  <span>Bekleyen Araç</span>
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="font-semibold text-slate-700">Rampaya Çağır:</span>
+                  <span>Aracı seçilen perona yönlendirir ve sürücüyü bilgilendirir.</span>
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setParkModalAcik(false)}
+                className="px-4 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium text-xs transition cursor-pointer"
+              >
+                Kapat
+              </button>
+            </div>
 
           </div>
         </div>
