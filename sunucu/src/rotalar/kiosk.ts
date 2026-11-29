@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { sorgu } from '../veritabani';
 import { kimlikDogrula, rolKontrol } from '../middleware/auth';
+import { ihlalKaydet, kalkisGecikmeKontrolEt } from '../yardimcilar/ihlal';
 
 export const kioskRouter = Router();
 
@@ -148,31 +149,12 @@ kioskRouter.post('/giris-kontrol', async (req: Request, res: Response): Promise<
     // 2. KONTROL 1: Tır Kalkış Yapacak Şehirde mi? (Yükleme İçin Saha Girişi)
     if (randevu.kalkis_sehri === temizKioskSehir && randevu.durum === 'BEKLEMEDE') {
       // Randevu zamanı tolerans kontrolü (30 dakika)
-      const simdikiZaman = new Date();
-      let isGecikme = false;
-      let gecikmeDakika = 0;
-
-      try {
-        const [saatStr, dakikaStr] = (randevu.randevu_saati || '00:00').split(':');
-        const randevuZamani = new Date(randevu.randevu_tarihi);
-        randevuZamani.setHours(parseInt(saatStr, 10), parseInt(dakikaStr, 10), 0, 0);
-
-        const farkMilisaniye = simdikiZaman.getTime() - randevuZamani.getTime();
-        const farkDakika = Math.floor(farkMilisaniye / (1000 * 60));
-
-        if (farkDakika > 30) {
-          isGecikme = true;
-          gecikmeDakika = farkDakika;
-
-          await sorgu(
-            `INSERT INTO ihlal_kayitlari (randevu_id, plaka, ihlal_tipi, aciklama)
-             VALUES ($1, $2, 'Kalkış Gecikme İhlali', $3)`,
-            [randevu.id, temizPlaka, `Randevu saatinden ${gecikmeDakika} dakika sonra kalkış kapısına geldi.`]
-          );
-        }
-      } catch (e) {
-        console.warn('Saat kontrolü atlandı:', e);
-      }
+      const { isGecikme, gecikmeDakika } = await kalkisGecikmeKontrolEt(
+        randevu,
+        temizPlaka,
+        temizKioskSehir,
+        'KIOSK_KAPI'
+      );
 
       // 1. Boş park yeri tahsisi kontrolü (Kapasite kuralı: 10 araç)
       const musaitPark = await musaitParkYeriBul(temizKioskSehir);
@@ -243,6 +225,16 @@ kioskRouter.post('/giris-kontrol', async (req: Request, res: Response): Promise<
     if (randevu.varis_sehri === temizKioskSehir) {
       // Araç kalkış yapmadan varış yerine gelemez!
       if (randevu.durum === 'BEKLEMEDE') {
+        await ihlalKaydet({
+          randevuId: randevu.id,
+          plaka: temizPlaka,
+          ihlalTipi: 'Usulsüz Varış Kapısı Girişi',
+          aciklama: `${randevu.kalkis_sehri} kalkışında yükleme yapmadan ${temizKioskSehir} varış terminaline giriş denemesi.`,
+          sehir: temizKioskSehir,
+          seviye: 'KRITIK',
+          cezaPuani: 40,
+          kaynak: 'KIOSK_KAPI',
+        });
         res.status(400).json({
           basarili: false,
           durumTipi: 'HATA',
@@ -288,11 +280,16 @@ kioskRouter.post('/giris-kontrol', async (req: Request, res: Response): Promise<
     }
 
     // 4. KONTROL 3: Rota Dışı Şehir Girişi
-    await sorgu(
-      `INSERT INTO ihlal_kayitlari (randevu_id, plaka, ihlal_tipi, aciklama)
-       VALUES ($1, $2, 'Yanlış Şehir Girişi', $3)`,
-      [randevu.id, temizPlaka, `Araç rotası (${randevu.kalkis_sehri} -> ${randevu.varis_sehri}) dışında ${temizKioskSehir} terminaline geldi.`]
-    );
+    await ihlalKaydet({
+      randevuId: randevu.id,
+      plaka: temizPlaka,
+      ihlalTipi: 'Yanlış Şehir / Yetkisiz Kapı Girişi',
+      aciklama: `Araç rotası (${randevu.kalkis_sehri} -> ${randevu.varis_sehri}) dışında ${temizKioskSehir} terminal kapısına geldi.`,
+      sehir: temizKioskSehir,
+      seviye: 'KRITIK',
+      cezaPuani: 40,
+      kaynak: 'KIOSK_KAPI',
+    });
 
     res.status(400).json({
       basarili: false,
@@ -372,6 +369,13 @@ kioskRouter.post('/qr-oku', async (req: Request, res: Response): Promise<void> =
     // 2. Şehir ve Kapı Doğrulaması
     // Durum A: Kalkış Yapacak Şehirde (Yük Alma / Boş Giriş - BEKLEMEDE -> SAHADA)
     if (randevu.kalkis_sehri === temizKioskSehir && randevu.durum === 'BEKLEMEDE') {
+      const { isGecikme, gecikmeDakika } = await kalkisGecikmeKontrolEt(
+        randevu,
+        randevu.plaka,
+        temizKioskSehir,
+        'QR_KAPI'
+      );
+
       const musaitPark = await musaitParkYeriBul(temizKioskSehir);
       if (!musaitPark) {
         res.status(400).json({
@@ -389,10 +393,12 @@ kioskRouter.post('/qr-oku', async (req: Request, res: Response): Promise<void> =
              park_yeri = $1,
              park_giris_zamani = NOW(),
              kiosk_giris_saati = NOW(), 
+             is_gecikme = $2,
+             gecikme_suresi = $3,
              giris_turu = 'QR_OTOMATIK' 
-         WHERE id = $2 
+         WHERE id = $4 
          RETURNING *`,
-        [musaitPark, randevu.id]
+        [musaitPark, isGecikme, gecikmeDakika, randevu.id]
       );
 
       res.json({
@@ -411,6 +417,16 @@ kioskRouter.post('/qr-oku', async (req: Request, res: Response): Promise<void> =
     // Durum B: Kalkış Terminalinden Çıkış (Yükleme Tamamlandı - İrsaliye ve e-İmza Kontrolü)
     if (randevu.kalkis_sehri === temizKioskSehir && (randevu.durum === 'YOLDA' || randevu.durum === 'YUKLENDI_IMZA_BEKLIYOR')) {
       if (randevu.irsaliye_durumu !== 'IMZALANDI') {
+        await ihlalKaydet({
+          randevuId: randevu.id,
+          plaka: randevu.plaka,
+          ihlalTipi: 'İmzasız İrsaliye Çıkış Girişimi',
+          aciklama: `${randevu.irsaliye_no || 'Sevk irsaliyesi'} e-imzalanmadan ${temizKioskSehir} çıkış bariyerinde QR okutuldu.`,
+          sehir: temizKioskSehir,
+          seviye: 'KRITIK',
+          cezaPuani: 35,
+          kaynak: 'QR_KAPI',
+        });
         res.status(400).json({
           basarili: false,
           durumTipi: 'IMZA_BEKLENIYOR',
@@ -435,6 +451,16 @@ kioskRouter.post('/qr-oku', async (req: Request, res: Response): Promise<void> =
     // Durum C: Varış Yapılacak Şehirde (Yüklü Araç Girişi - Sevk İrsaliyesi Doğrulanarak Kabul Edilir)
     if (randevu.varis_sehri === temizKioskSehir && randevu.durum === 'YOLDA') {
       if (randevu.irsaliye_durumu !== 'IMZALANDI') {
+        await ihlalKaydet({
+          randevuId: randevu.id,
+          plaka: randevu.plaka,
+          ihlalTipi: 'İmzasız İrsaliye Varış Girişimi',
+          aciklama: `İmzasız sevk belgesiyle ${temizKioskSehir} varış terminaline giriş denemesi.`,
+          sehir: temizKioskSehir,
+          seviye: 'KRITIK',
+          cezaPuani: 35,
+          kaynak: 'QR_KAPI',
+        });
         res.status(400).json({
           basarili: false,
           durumTipi: 'IRSALIYE_IMZASIZ',
@@ -484,6 +510,17 @@ kioskRouter.post('/qr-oku', async (req: Request, res: Response): Promise<void> =
     }
 
     // Hatalı Kapı / Yanlış Şehir
+    await ihlalKaydet({
+      randevuId: randevu.id,
+      plaka: randevu.plaka,
+      ihlalTipi: 'Yanlış Şehir / Yetkisiz Kapı Girişi',
+      aciklama: `Araç rotası (${randevu.kalkis_sehri} -> ${randevu.varis_sehri}) dışında ${temizKioskSehir} QR kapısında okutuldu.`,
+      sehir: temizKioskSehir,
+      seviye: 'KRITIK',
+      cezaPuani: 40,
+      kaynak: 'QR_KAPI',
+    });
+
     res.status(400).json({
       basarili: false,
       durumTipi: 'YANLIS_SEHIR',

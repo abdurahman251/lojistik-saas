@@ -6,8 +6,8 @@ dotenv.config();
 export const havuz = new Pool({
   connectionString: process.env.DATABASE_URL || 'postgresql://postgres:lojistiksaas@db.nkilyhxlygprpjcsltef.supabase.co:5432/postgres',
   ssl: { rejectUnauthorized: false },
-  max: 20,
-  idleTimeoutMillis: 1000 * 60 * 10, // 10 dakika boşta kalırsa kapat
+  max: 8,
+  idleTimeoutMillis: 30000, // 30 saniye boşta kalırsa kapat
   keepAlive: true,
 });
 
@@ -30,9 +30,33 @@ async function semaHazirla() {
         ADD COLUMN IF NOT EXISTS irsaliye_tarihi TIMESTAMP WITH TIME ZONE,
         ADD COLUMN IF NOT EXISTS irsaliye_durumu VARCHAR(30) DEFAULT 'YOK',
         ADD COLUMN IF NOT EXISTS park_yeri VARCHAR(20),
-        ADD COLUMN IF NOT EXISTS park_giris_zamani TIMESTAMP WITH TIME ZONE;
+        ADD COLUMN IF NOT EXISTS park_giris_zamani TIMESTAMP WITH TIME ZONE,
+        ADD COLUMN IF NOT EXISTS son_enlem DOUBLE PRECISION,
+        ADD COLUMN IF NOT EXISTS son_boylam DOUBLE PRECISION,
+        ADD COLUMN IF NOT EXISTS konum_guncelleme TIMESTAMP WITH TIME ZONE;
+      CREATE INDEX IF NOT EXISTS idx_randevular_olusturulma ON randevular (olusturulma_tarihi DESC);
+      CREATE INDEX IF NOT EXISTS idx_randevular_durum ON randevular (durum);
+      ALTER TABLE ihlal_kayitlari
+        ADD COLUMN IF NOT EXISTS sehir VARCHAR(50),
+        ADD COLUMN IF NOT EXISTS seviye VARCHAR(20) DEFAULT 'ORTA',
+        ADD COLUMN IF NOT EXISTS ceza_puani INTEGER DEFAULT 15,
+        ADD COLUMN IF NOT EXISTS durum VARCHAR(20) DEFAULT 'ACIK',
+        ADD COLUMN IF NOT EXISTS kaynak VARCHAR(30) DEFAULT 'SISTEM',
+        ADD COLUMN IF NOT EXISTS cozum_notu TEXT,
+        ADD COLUMN IF NOT EXISTS cozulme_tarihi TIMESTAMP WITH TIME ZONE,
+        ADD COLUMN IF NOT EXISTS itiraz_nedeni TEXT,
+        ADD COLUMN IF NOT EXISTS itiraz_tarihi TIMESTAMP WITH TIME ZONE,
+        ADD COLUMN IF NOT EXISTS itiraz_sonucu VARCHAR(30);
+      CREATE INDEX IF NOT EXISTS idx_ihlal_tarih ON ihlal_kayitlari (tarih DESC);
+      CREATE INDEX IF NOT EXISTS idx_ihlal_plaka ON ihlal_kayitlari (plaka);
+      UPDATE ihlal_kayitlari
+        SET seviye = 'KRITIK', ceza_puani = 40, sehir = COALESCE(sehir, 'IZMIR'), kaynak = COALESCE(kaynak, 'KIOSK_KAPI'), durum = COALESCE(durum, 'ACIK')
+        WHERE (ihlal_tipi ILIKE '%Rota%' OR ihlal_tipi ILIKE '%Şehir%') AND sehir IS NULL;
+      UPDATE ihlal_kayitlari
+        SET seviye = COALESCE(seviye, 'ORTA'), ceza_puani = COALESCE(ceza_puani, 15), sehir = COALESCE(sehir, 'ISTANBUL'), kaynak = COALESCE(kaynak, 'KIOSK_KAPI'), durum = COALESCE(durum, 'ACIK')
+        WHERE sehir IS NULL;
     `);
-    console.log('✓ Supabase randevular tablosu irsaliye ve e-imza sütunları hazır.');
+    console.log('✓ Supabase randevular ve ihlal_kayitlari şeması hazır.');
   } catch (err: any) {
     console.warn('Şema güncelleme bildirimi:', err.message);
   }

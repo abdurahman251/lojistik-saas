@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { sorgu } from '../veritabani';
-import { kimlikDogrula } from '../middleware/auth';
+import { kimlikDogrula, YetkiliRequest } from '../middleware/auth';
 
 export const randevuRouter = Router();
 
@@ -217,7 +217,17 @@ function surucuBildirimParametreleri(tirId: unknown, plaka: unknown): { gecerliT
   return { gecerliTirId, temizPlaka };
 }
 
-// GET /api/randevu/bildirimler - Sürücünün Çağrı ve Mesaj Bildirimleri
+const YONETICI_BILDIRIM_TIPLERI = ['YONETICI_DUYURU', 'YONETICI_ACIL', 'IHLAL_BILDIRIMI'];
+const YONETICI_BILDIRIM_SQL = `COALESCE(tip, '') IN ('YONETICI_DUYURU', 'YONETICI_ACIL', 'IHLAL_BILDIRIMI')`;
+
+function bildirimKanalKosulu(kanal: unknown): string {
+  const k = typeof kanal === 'string' ? kanal.trim().toUpperCase() : '';
+  if (k === 'YONETICI') return `AND ${YONETICI_BILDIRIM_SQL}`;
+  if (k === 'OPERASYON') return `AND NOT (${YONETICI_BILDIRIM_SQL})`;
+  return '';
+}
+
+// GET /api/randevu/bildirimler - Sürücünün Operasyon Bildirimleri + Yönetici Duyuru & İhlal Sicili
 randevuRouter.get('/bildirimler', async (req: Request, res: Response): Promise<void> => {
   try {
     const { gecerliTirId, temizPlaka } = surucuBildirimParametreleri(req.query.tirId, req.query.plaka);
@@ -227,20 +237,50 @@ randevuRouter.get('/bildirimler', async (req: Request, res: Response): Promise<v
       return;
     }
 
-    const sonuc = await sorgu(
-      `SELECT * FROM bildirimler 
-       WHERE ${SURUCU_BILDIRIM_KOSULU}
-       ORDER BY olusturulma_tarihi DESC 
-       LIMIT 30`,
-      [gecerliTirId, temizPlaka]
-    );
+    const [bildirimRes, ihlalRes] = await Promise.all([
+      sorgu(
+        `SELECT * FROM bildirimler 
+         WHERE ${SURUCU_BILDIRIM_KOSULU}
+         ORDER BY olusturulma_tarihi DESC 
+         LIMIT 50`,
+        [gecerliTirId, temizPlaka]
+      ),
+      temizPlaka
+        ? sorgu(
+            `SELECT id, plaka, ihlal_tipi, aciklama, tarih,
+                    COALESCE(sehir, 'GENEL') AS sehir,
+                    COALESCE(seviye, 'ORTA') AS seviye,
+                    COALESCE(ceza_puani, 15) AS ceza_puani,
+                    COALESCE(durum, 'ACIK') AS durum,
+                    COALESCE(kaynak, 'SISTEM') AS kaynak,
+                    cozum_notu, cozulme_tarihi,
+                    itiraz_nedeni, itiraz_tarihi, itiraz_sonucu
+             FROM ihlal_kayitlari
+             WHERE LOWER(REPLACE(plaka, ' ', '')) = LOWER(REPLACE($1, ' ', ''))
+             ORDER BY tarih DESC
+             LIMIT 30`,
+            [temizPlaka]
+          )
+        : Promise.resolve({ rows: [] as any[] }),
+    ]);
 
-    const okunmamisSayisi = sonuc.rows.filter((b) => !b.okundu).length;
+    const tumBildirimler = bildirimRes.rows;
+    const operasyonBildirimleri = tumBildirimler.filter((b) => !YONETICI_BILDIRIM_TIPLERI.includes(b.tip));
+    const yoneticiMesajlari = tumBildirimler.filter((b) => YONETICI_BILDIRIM_TIPLERI.includes(b.tip));
+
+    const acikCezaPuani = ihlalRes.rows.reduce(
+      (toplam, i) => toplam + (['ACIK', 'ITIRAZ_EDILDI'].includes(i.durum) ? Number(i.ceza_puani || 0) : 0),
+      0
+    );
 
     res.json({
       basarili: true,
-      bildirimler: sonuc.rows,
-      okunmamisSayisi,
+      bildirimler: operasyonBildirimleri,
+      okunmamisSayisi: operasyonBildirimleri.filter((b) => !b.okundu).length,
+      yoneticiMesajlari,
+      okunmamisYoneticiSayisi: yoneticiMesajlari.filter((b) => !b.okundu).length,
+      ihlaller: ihlalRes.rows,
+      acikCezaPuani,
     });
   } catch (error: any) {
     console.error('Bildirim Sorgu Hatası:', error);
@@ -248,10 +288,11 @@ randevuRouter.get('/bildirimler', async (req: Request, res: Response): Promise<v
   }
 });
 
-// POST /api/randevu/bildirimler-hepsini-oku - Sürücünün Tüm Bildirimlerini Okundu Yap
+// POST /api/randevu/bildirimler-hepsini-oku - Kanal Bazlı veya Tüm Bildirimleri Okundu Yap
 randevuRouter.post('/bildirimler-hepsini-oku', async (req: Request, res: Response): Promise<void> => {
   try {
     const { gecerliTirId, temizPlaka } = surucuBildirimParametreleri(req.body?.tirId, req.body?.plaka);
+    const kanalKosul = bildirimKanalKosulu(req.body?.kanal);
 
     if (!gecerliTirId && !temizPlaka) {
       res.status(400).json({ basarili: false, mesaj: 'tirId veya plaka gereklidir.' });
@@ -261,7 +302,9 @@ randevuRouter.post('/bildirimler-hepsini-oku', async (req: Request, res: Respons
     await sorgu(
       `UPDATE bildirimler 
        SET okundu = TRUE 
-       WHERE ${SURUCU_BILDIRIM_KOSULU} AND COALESCE(okundu, FALSE) = FALSE`,
+       WHERE ${SURUCU_BILDIRIM_KOSULU}
+         AND COALESCE(okundu, FALSE) = FALSE
+         ${kanalKosul}`,
       [gecerliTirId, temizPlaka]
     );
 
@@ -284,11 +327,12 @@ randevuRouter.delete('/bildirim/:id', async (req: Request, res: Response): Promi
   }
 });
 
-// DELETE /api/randevu/bildirimler - Okunanları veya Tüm Bildirimleri Sil
+// DELETE /api/randevu/bildirimler - Okunanları veya Tüm Bildirimleri Kanal Bazlı Sil
 randevuRouter.delete('/bildirimler', async (req: Request, res: Response): Promise<void> => {
   try {
     const { gecerliTirId, temizPlaka } = surucuBildirimParametreleri(req.query.tirId, req.query.plaka);
     const sadeceOkunanlar = req.query.sadeceOkunanlar === 'true';
+    const kanalKosul = bildirimKanalKosulu(req.query.kanal);
 
     if (!gecerliTirId && !temizPlaka) {
       res.status(400).json({ basarili: false, mesaj: 'tirId veya plaka gereklidir.' });
@@ -298,7 +342,7 @@ randevuRouter.delete('/bildirimler', async (req: Request, res: Response): Promis
     const okunduFiltre = sadeceOkunanlar ? 'AND COALESCE(okundu, FALSE) = TRUE' : '';
     const sonuc = await sorgu(
       `DELETE FROM bildirimler 
-       WHERE ${SURUCU_BILDIRIM_KOSULU} ${okunduFiltre}`,
+       WHERE ${SURUCU_BILDIRIM_KOSULU} ${kanalKosul} ${okunduFiltre}`,
       [gecerliTirId, temizPlaka]
     );
 
@@ -331,6 +375,107 @@ randevuRouter.post('/rampa-yanas/:id', async (req: Request, res: Response): Prom
   } catch (err: any) {
     console.error('Rampaya yanaşma hatası:', err);
     res.status(500).json({ basarili: false, mesaj: 'Rampaya yanaşma teyidi kaydedilemedi.' });
+  }
+});
+
+// POST /api/randevu/konum-guncelle - Sürücü Cihaz/Tarayıcı GPS Konum Güncellemesi
+randevuRouter.post('/konum-guncelle', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { randevuId, enlem, boylam } = req.body;
+    const lat = Number(enlem);
+    const lng = Number(boylam);
+
+    if (!randevuId || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+      res.status(400).json({ basarili: false, mesaj: 'Geçerli randevuId, enlem ve boylam gereklidir.' });
+      return;
+    }
+
+    await sorgu(
+      `UPDATE randevular 
+       SET son_enlem = $1, son_boylam = $2, konum_guncelleme = NOW() 
+       WHERE id = $3`,
+      [lat, lng, randevuId]
+    );
+
+    res.json({ basarili: true });
+  } catch (err: any) {
+    console.error('GPS konum güncelleme hatası:', err);
+    res.status(500).json({ basarili: false, mesaj: 'Konum güncellenemedi.' });
+  }
+});
+
+// POST /api/randevu/ihlal-itiraz/:id - Sürücü İhlal Tutanağına İtiraz Gönderir
+randevuRouter.post('/ihlal-itiraz/:id', async (req: YetkiliRequest, res: Response): Promise<void> => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    if (!uuidRegex.test(id)) {
+      res.status(404).json({ basarili: false, mesaj: 'İhlal tutanağı bulunamadı.' });
+      return;
+    }
+
+    const itirazNedeni = String(req.body?.itirazNedeni || '').trim();
+    if (itirazNedeni.length < 10) {
+      res.status(400).json({ basarili: false, mesaj: 'İtiraz gerekçesi en az 10 karakter olmalıdır.' });
+      return;
+    }
+    if (itirazNedeni.length > 500) {
+      res.status(400).json({ basarili: false, mesaj: 'İtiraz gerekçesi en fazla 500 karakter olabilir.' });
+      return;
+    }
+
+    const surucuPlaka = String(req.kullanici?.plaka || req.body?.plaka || '').trim();
+    if (!surucuPlaka) {
+      res.status(403).json({ basarili: false, mesaj: 'Plaka doğrulaması yapılamadı.' });
+      return;
+    }
+
+    const mevcutRes = await sorgu(
+      `SELECT id, plaka, ihlal_tipi, COALESCE(durum, 'ACIK') AS durum, itiraz_sonucu
+       FROM ihlal_kayitlari
+       WHERE id = $1 AND LOWER(REPLACE(plaka, ' ', '')) = LOWER(REPLACE($2, ' ', ''))
+       LIMIT 1`,
+      [id, surucuPlaka]
+    );
+
+    if (mevcutRes.rows.length === 0) {
+      res.status(404).json({ basarili: false, mesaj: 'Size ait böyle bir ihlal tutanağı bulunamadı.' });
+      return;
+    }
+
+    const mevcut = mevcutRes.rows[0];
+    if (mevcut.durum === 'ITIRAZ_EDILDI') {
+      res.status(400).json({ basarili: false, mesaj: 'Bu tutanak için zaten aktif bir itirazınız incelenmektedir.' });
+      return;
+    }
+    if (mevcut.itiraz_sonucu) {
+      res.status(400).json({ basarili: false, mesaj: 'Bu tutanak için daha önce itiraz hakkı kullanılmış ve sonuçlanmıştır.' });
+      return;
+    }
+    if (mevcut.durum !== 'ACIK') {
+      res.status(400).json({ basarili: false, mesaj: 'Yalnızca açık durumdaki tutanaklara itiraz edilebilir.' });
+      return;
+    }
+
+    const guncelRes = await sorgu(
+      `UPDATE ihlal_kayitlari
+       SET durum = 'ITIRAZ_EDILDI',
+           itiraz_nedeni = $1,
+           itiraz_tarihi = NOW(),
+           itiraz_sonucu = 'BEKLEMEDE'
+       WHERE id = $2
+       RETURNING *`,
+      [itirazNedeni, id]
+    );
+
+    res.json({
+      basarili: true,
+      mesaj: 'İtirazınız yönetici denetim masasına iletildi. Karar verildiğinde bildirim alacaksınız.',
+      ihlal: guncelRes.rows[0],
+    });
+  } catch (err: any) {
+    console.error('İhlal itiraz hatası:', err);
+    res.status(500).json({ basarili: false, mesaj: 'İtiraz kaydı oluşturulamadı.' });
   }
 });
 

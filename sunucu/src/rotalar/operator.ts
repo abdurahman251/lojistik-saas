@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { sorgu } from '../veritabani';
 import { kimlikDogrula, rolKontrol } from '../middleware/auth';
+import { ihlalKaydet } from '../yardimcilar/ihlal';
 
 export const operatorRouter = Router();
 
@@ -215,6 +216,19 @@ operatorRouter.post('/operasyon-tamamla', async (req: Request, res: Response): P
     const randevuId = rampa.su_anki_randevu_id;
 
     if (!randevuId) {
+      if (rampa.durum === 'DOLU') {
+        await sorgu(
+          `UPDATE rampalar 
+           SET durum = 'BOS', su_anki_randevu_id = NULL, operasyon_tipi = NULL, islem_baslangic = NULL
+           WHERE id = $1`,
+          [rampaId]
+        );
+        res.json({
+          basarili: true,
+          mesaj: `${rampa.ad} üzerindeki eski işlem kaydı temizlenerek rampa tekrar müsait duruma getirildi.`,
+        });
+        return;
+      }
       res.status(400).json({ basarili: false, mesaj: 'Bu rampada aktif bir işlem bulunmuyor.' });
       return;
     }
@@ -232,6 +246,23 @@ operatorRouter.post('/operasyon-tamamla', async (req: Request, res: Response): P
        WHERE id = $1`,
       [rampaId]
     );
+
+    // Gerçekçi Rampa İşlem SLA Aşımı Kontrolü (> 240 dakika)
+    if (randevu?.rampa_cagri_zamani && randevu?.plaka) {
+      const rampaSureDk = Math.floor((Date.now() - new Date(randevu.rampa_cagri_zamani).getTime()) / 60000);
+      if (rampaSureDk > 240) {
+        await ihlalKaydet({
+          randevuId,
+          plaka: randevu.plaka,
+          ihlalTipi: 'Rampa İşgal / SLA Aşımı',
+          aciklama: `${rampa.ad} istasyonunda işlem süresi ${rampaSureDk} dakikaya ulaşarak 240 dk SLA sınırını aştı.`,
+          sehir: rampa.sehir,
+          seviye: 'ORTA',
+          cezaPuani: 20,
+          kaynak: 'RAMPA_SLA',
+        });
+      }
+    }
 
     // Eğer işlem yük boşaltma ise (veya varış noktasındaysa), sefer tamamen tamamlanır!
     if (rampa.operasyon_tipi === 'YUK_BOSALTMA' || (randevu && randevu.varis_sehri === rampa.sehir)) {

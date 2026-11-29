@@ -27,7 +27,9 @@ import {
   ShieldCheck,
   Printer,
   Trash2,
-  CheckCheck
+  CheckCheck,
+  Megaphone,
+  ShieldAlert
 } from 'lucide-react';
 
 export interface KullaniciBilgisi {
@@ -84,6 +86,23 @@ interface BildirimVerisi {
   olusturulma_tarihi: string;
 }
 
+interface SurucuIhlalKaydi {
+  id: string;
+  plaka: string;
+  ihlal_tipi: string;
+  aciklama?: string | null;
+  tarih: string;
+  sehir: string;
+  seviye: 'DUSUK' | 'ORTA' | 'KRITIK';
+  ceza_puani: number;
+  durum: 'ACIK' | 'ITIRAZ_EDILDI' | 'COZULDU' | 'IPTAL';
+  kaynak: string;
+  cozum_notu?: string | null;
+  itiraz_nedeni?: string | null;
+  itiraz_tarihi?: string | null;
+  itiraz_sonucu?: 'BEKLEMEDE' | 'KABUL' | 'RED' | null;
+}
+
 interface SurucuPortaliProps {
   kullanici: KullaniciBilgisi;
   onCikis: () => void;
@@ -125,7 +144,7 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
   const [sozlesmeKabul, setSozlesmeKabul] = useState(true);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Bildirim ve Rampa Çağrı State'leri
+  // Bildirim ve Rampa Çağrı State'leri (Sadece Saha / Rampa Akışı)
   const [bildirimler, setBildirimler] = useState<BildirimVerisi[]>([]);
   const [okunmamisBildirimSayisi, setOkunmamisBildirimSayisi] = useState(0);
   const [bildirimModalAcik, setBildirimModalAcik] = useState(false);
@@ -134,9 +153,27 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
   const sonCalinanBildirimIdRef = useRef<string | null>(null);
   const bildirimModalAcikRef = useRef(false);
 
+  // Yönetici Mesajları & İhlal Tutanakları (Bildirimlerden Tamamen Ayrı Kanal)
+  const [yoneticiMesajlari, setYoneticiMesajlari] = useState<BildirimVerisi[]>([]);
+  const [okunmamisYoneticiSayisi, setOkunmamisYoneticiSayisi] = useState(0);
+  const [surucuIhlalleri, setSurucuIhlalleri] = useState<SurucuIhlalKaydi[]>([]);
+  const [acikCezaPuani, setAcikCezaPuani] = useState(0);
+  const [yoneticiModalAcik, setYoneticiModalAcik] = useState(false);
+  const [yoneticiModalSekme, setYoneticiModalSekme] = useState<'mesajlar' | 'ihlaller'>('mesajlar');
+  const [yeniGorulenYoneticiIds, setYeniGorulenYoneticiIds] = useState<string[]>([]);
+  const [itirazAcikIhlalId, setItirazAcikIhlalId] = useState<string | null>(null);
+  const [itirazMetni, setItirazMetni] = useState('');
+  const [itirazGonderiliyor, setItirazGonderiliyor] = useState(false);
+  const [itirazHata, setItirazHata] = useState<string | null>(null);
+  const yoneticiModalAcikRef = useRef(false);
+
   useEffect(() => {
     bildirimModalAcikRef.current = bildirimModalAcik;
   }, [bildirimModalAcik]);
+
+  useEffect(() => {
+    yoneticiModalAcikRef.current = yoneticiModalAcik;
+  }, [yoneticiModalAcik]);
 
   // Kalkış Şehri
   const kalkisSehri = (kullanici.sehir === 'YOK' || !kullanici.sehir) ? 'ISTANBUL' : kullanici.sehir;
@@ -200,21 +237,20 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
     }
   };
 
-  // Sürücü Bildirimlerini ve Rampa Çağrılarını Çek
+  // Sürücü Operasyon Bildirimlerini + Yönetici Mesajlarını & İhlallerini Çek
   const bildirimleriGetir = async () => {
     try {
       const res = await authFetch(`/api/randevu/bildirimler?tirId=${kullanici.id}&plaka=${kullanici.plaka || ''}`);
       const data = await res.json();
       if (data.basarili && data.bildirimler) {
         if (bildirimModalAcikRef.current) {
-          // Modal açıkken yeni gelen okunmamış bildirim varsa yeni olarak vurgula ve DB'de okundu işaretle
           const yeniGelenler = data.bildirimler.filter((b: BildirimVerisi) => !b.okundu);
           if (yeniGelenler.length > 0) {
             setYeniGorulenIds((prev) => Array.from(new Set([...prev, ...yeniGelenler.map((y: BildirimVerisi) => y.id)])));
             authFetch('/api/randevu/bildirimler-hepsini-oku', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ tirId: kullanici.id, plaka: kullanici.plaka }),
+              body: JSON.stringify({ tirId: kullanici.id, plaka: kullanici.plaka, kanal: 'OPERASYON' }),
             }).catch(() => {});
           }
           setBildirimler(data.bildirimler.map((b: BildirimVerisi) => ({ ...b, okundu: true })));
@@ -223,6 +259,28 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
           setBildirimler(data.bildirimler);
           setOkunmamisBildirimSayisi(data.okunmamisSayisi || 0);
         }
+
+        // Yönetici Mesajları & İhlaller ayrı state'lerde tutulur
+        const gelenYonetici: BildirimVerisi[] = data.yoneticiMesajlari || [];
+        if (yoneticiModalAcikRef.current) {
+          const yeniMesajlar = gelenYonetici.filter((b) => !b.okundu);
+          if (yeniMesajlar.length > 0) {
+            setYeniGorulenYoneticiIds((prev) => Array.from(new Set([...prev, ...yeniMesajlar.map((y) => y.id)])));
+            authFetch('/api/randevu/bildirimler-hepsini-oku', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ tirId: kullanici.id, plaka: kullanici.plaka, kanal: 'YONETICI' }),
+            }).catch(() => {});
+          }
+          setYoneticiMesajlari(gelenYonetici.map((b) => ({ ...b, okundu: true })));
+          setOkunmamisYoneticiSayisi(0);
+        } else {
+          setYoneticiMesajlari(gelenYonetici);
+          setOkunmamisYoneticiSayisi(data.okunmamisYoneticiSayisi || 0);
+        }
+
+        setSurucuIhlalleri(data.ihlaller || []);
+        setAcikCezaPuani(data.acikCezaPuani || 0);
 
         // Yeni okunmamış rampa çağrısı varsa ses çal!
         const yeniCagri = data.bildirimler.find(
@@ -238,7 +296,7 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
     }
   };
 
-  // Bildirim Modalını Aç & Okunmamışları Okundu İşaretle
+  // Saha Bildirim Modalını Aç & Sadece Operasyon Kanalını Okundu İşaretle
   const handleBildirimModalAc = async () => {
     const okunmamisIds = bildirimler.filter((b) => !b.okundu).map((b) => b.id);
     setYeniGorulenIds(okunmamisIds);
@@ -251,7 +309,7 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
         await authFetch('/api/randevu/bildirimler-hepsini-oku', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ tirId: kullanici.id, plaka: kullanici.plaka }),
+          body: JSON.stringify({ tirId: kullanici.id, plaka: kullanici.plaka, kanal: 'OPERASYON' }),
         });
       } catch (err) {
         console.error('Bildirimleri okundu işaretleme hatası:', err);
@@ -264,14 +322,83 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
     setYeniGorulenIds([]);
   };
 
-  // Tek Bildirim Sil
-  const handleBildirimSil = async (id: string) => {
-    setBildirimler((prev) => {
-      const kalanlar = prev.filter((b) => b.id !== id);
-      setOkunmamisBildirimSayisi(kalanlar.filter((b) => !b.okundu).length);
-      return kalanlar;
-    });
-    setYeniGorulenIds((prev) => prev.filter((yId) => yId !== id));
+  // Yönetici Mesaj & İhlal Modalını Aç & Sadece Yönetici Kanalını Okundu İşaretle
+  const handleYoneticiModalAc = async (varsayilanSekme?: 'mesajlar' | 'ihlaller') => {
+    const okunmamisIds = yoneticiMesajlari.filter((b) => !b.okundu).map((b) => b.id);
+    setYeniGorulenYoneticiIds(okunmamisIds);
+    setYoneticiModalSekme(varsayilanSekme || (okunmamisIds.length > 0 ? 'mesajlar' : surucuIhlalleri.some((i) => i.durum === 'ACIK') && yoneticiMesajlari.length === 0 ? 'ihlaller' : 'mesajlar'));
+    setYoneticiModalAcik(true);
+
+    if (okunmamisIds.length > 0) {
+      setOkunmamisYoneticiSayisi(0);
+      setYoneticiMesajlari((prev) => prev.map((b) => ({ ...b, okundu: true })));
+      try {
+        await authFetch('/api/randevu/bildirimler-hepsini-oku', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tirId: kullanici.id, plaka: kullanici.plaka, kanal: 'YONETICI' }),
+        });
+      } catch (err) {
+        console.error('Yönetici mesajları okundu işaretleme hatası:', err);
+      }
+    }
+  };
+
+  const handleYoneticiModalKapat = () => {
+    setYoneticiModalAcik(false);
+    setYeniGorulenYoneticiIds([]);
+    setItirazAcikIhlalId(null);
+    setItirazMetni('');
+    setItirazHata(null);
+  };
+
+  // İhlal Tutanağına İtiraz Gönder
+  const handleIhlalItirazGonder = async (ihlalId: string) => {
+    const temizGerekce = itirazMetni.trim();
+    if (temizGerekce.length < 10) {
+      setItirazHata('Lütfen en az 10 karakterlik açıklayıcı bir itiraz gerekçesi yazın.');
+      return;
+    }
+    setItirazGonderiliyor(true);
+    setItirazHata(null);
+    try {
+      const res = await authFetch(`/api/randevu/ihlal-itiraz/${ihlalId}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ itirazNedeni: temizGerekce }),
+      });
+      const data = await res.json();
+      if (data.basarili) {
+        setItirazAcikIhlalId(null);
+        setItirazMetni('');
+        await bildirimleriGetir();
+      } else {
+        setItirazHata(data.mesaj || 'İtiraz gönderilemedi.');
+      }
+    } catch {
+      setItirazHata('Sunucu bağlantısı kurulamadı.');
+    } finally {
+      setItirazGonderiliyor(false);
+    }
+  };
+
+  // Tek Bildirim veya Mesaj Sil
+  const handleBildirimSil = async (id: string, kanal: 'OPERASYON' | 'YONETICI' = 'OPERASYON') => {
+    if (kanal === 'OPERASYON') {
+      setBildirimler((prev) => {
+        const kalanlar = prev.filter((b) => b.id !== id);
+        setOkunmamisBildirimSayisi(kalanlar.filter((b) => !b.okundu).length);
+        return kalanlar;
+      });
+      setYeniGorulenIds((prev) => prev.filter((yId) => yId !== id));
+    } else {
+      setYoneticiMesajlari((prev) => {
+        const kalanlar = prev.filter((b) => b.id !== id);
+        setOkunmamisYoneticiSayisi(kalanlar.filter((b) => !b.okundu).length);
+        return kalanlar;
+      });
+      setYeniGorulenYoneticiIds((prev) => prev.filter((yId) => yId !== id));
+    }
     try {
       await authFetch(`/api/randevu/bildirim/${id}`, { method: 'DELETE' });
     } catch (err) {
@@ -279,19 +406,26 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
     }
   };
 
-  // Tümünü veya Okunanları Temizle
-  const handleBildirimleriTemizle = async (sadeceOkunanlar: boolean) => {
-    setBildirimler((prev) => {
-      const kalanlar = sadeceOkunanlar ? prev.filter((b) => !b.okundu) : [];
-      setOkunmamisBildirimSayisi(kalanlar.filter((b) => !b.okundu).length);
-      return kalanlar;
-    });
-    if (!sadeceOkunanlar) {
-      setYeniGorulenIds([]);
+  // Kanal Bazlı Tümünü veya Okunanları Temizle
+  const handleBildirimleriTemizle = async (sadeceOkunanlar: boolean, kanal: 'OPERASYON' | 'YONETICI' = 'OPERASYON') => {
+    if (kanal === 'OPERASYON') {
+      setBildirimler((prev) => {
+        const kalanlar = sadeceOkunanlar ? prev.filter((b) => !b.okundu) : [];
+        setOkunmamisBildirimSayisi(kalanlar.filter((b) => !b.okundu).length);
+        return kalanlar;
+      });
+      if (!sadeceOkunanlar) setYeniGorulenIds([]);
+    } else {
+      setYoneticiMesajlari((prev) => {
+        const kalanlar = sadeceOkunanlar ? prev.filter((b) => !b.okundu) : [];
+        setOkunmamisYoneticiSayisi(kalanlar.filter((b) => !b.okundu).length);
+        return kalanlar;
+      });
+      if (!sadeceOkunanlar) setYeniGorulenYoneticiIds([]);
     }
     try {
       await authFetch(
-        `/api/randevu/bildirimler?tirId=${encodeURIComponent(kullanici.id)}&plaka=${encodeURIComponent(kullanici.plaka || '')}&sadeceOkunanlar=${sadeceOkunanlar}`,
+        `/api/randevu/bildirimler?tirId=${encodeURIComponent(kullanici.id)}&plaka=${encodeURIComponent(kullanici.plaka || '')}&sadeceOkunanlar=${sadeceOkunanlar}&kanal=${kanal}`,
         { method: 'DELETE' }
       );
     } catch (err) {
@@ -317,7 +451,7 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
         await authFetch('/api/randevu/bildirimler-hepsini-oku', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ tirId: kullanici.id, plaka: kullanici.plaka }),
+          body: JSON.stringify({ tirId: kullanici.id, plaka: kullanici.plaka, kanal: 'OPERASYON' }),
         });
         await bildirimleriGetir();
       }
@@ -340,6 +474,35 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
 
     return () => clearInterval(zamanlayici);
   }, [kullanici]);
+
+  // Sürücü YOLDA iken tarayıcı GPS izni varsa gerçek konumu backend'e ilet
+  useEffect(() => {
+    if (!aktifRandevu || aktifRandevu.durum !== 'YOLDA' || !('geolocation' in navigator)) {
+      return;
+    }
+
+    const konumGonder = () => {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          authFetch('/api/randevu/konum-guncelle', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              randevuId: aktifRandevu.id,
+              enlem: pos.coords.latitude,
+              boylam: pos.coords.longitude,
+            }),
+          }).catch(() => {});
+        },
+        () => {},
+        { enableHighAccuracy: false, maximumAge: 30000, timeout: 8000 }
+      );
+    };
+
+    konumGonder();
+    const gpsInterval = setInterval(konumGonder, 60000);
+    return () => clearInterval(gpsInterval);
+  }, [aktifRandevu?.id, aktifRandevu?.durum]);
 
   // Aktif randevu için görsel QR kod oluştur
   useEffect(() => {
@@ -575,12 +738,34 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
               <span>Sistem Çevrimiçi</span>
             </div>
 
-            {/* Bildirim Zili ve Çağrı Rozeti */}
+            {/* Yönetici Duyuru & İhlal Tutanakları (Ayrı Kanal) */}
+            <button
+              type="button"
+              onClick={() => handleYoneticiModalAc()}
+              className={`relative p-2 rounded-xl border transition cursor-pointer flex items-center gap-1.5 ${
+                acikCezaPuani > 0
+                  ? 'border-amber-200 bg-amber-50/70 hover:bg-amber-100 text-amber-800'
+                  : 'border-slate-200 hover:bg-slate-100 text-slate-700'
+              }`}
+              title="Yönetici Duyuruları ve İhlal Tutanaklarım"
+            >
+              <Megaphone className="w-4 h-4" />
+              <span className="hidden md:inline text-[11px] font-semibold">Duyuru & Tutanak</span>
+              {okunmamisYoneticiSayisi > 0 ? (
+                <span className="bg-red-600 text-white font-extrabold text-[9px] min-w-4 h-4 px-1 rounded-full flex items-center justify-center shadow-xs">
+                  {okunmamisYoneticiSayisi}
+                </span>
+              ) : surucuIhlalleri.some((i) => i.durum === 'ACIK') && (
+                <span className="w-2 h-2 rounded-full bg-amber-500" title="Açık ihlal kaydınız bulunuyor" />
+              )}
+            </button>
+
+            {/* Saha & Rampa Bildirim Zili */}
             <button
               type="button"
               onClick={handleBildirimModalAc}
               className="relative p-2 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-700 transition cursor-pointer"
-              title="Operatör Mesajları ve Rampa Çağrıları"
+              title="Operasyon Bildirimleri ve Rampa Çağrıları"
             >
               <Bell className="w-4 h-4 text-slate-700" />
               {okunmamisBildirimSayisi > 0 && (
@@ -1803,7 +1988,7 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
         </div>
       )}
 
-      {/* ================= BİLDİRİMLER & RAMPA ÇAĞRI MODALI ================= */}
+      {/* ================= SAHA & RAMPA BİLDİRİM MODALI ================= */}
       {bildirimModalAcik && (
         <div
           onClick={handleBildirimModalKapat}
@@ -1813,7 +1998,6 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
             onClick={(e) => e.stopPropagation()}
             className="bg-white rounded-3xl p-6 sm:p-7 max-w-md w-full shadow-2xl border border-slate-200 relative animate-fade-in flex flex-col max-h-[85vh]"
           >
-            
             <div className="flex items-center justify-between pb-4 border-b border-slate-100">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-slate-900 text-white flex items-center justify-center">
@@ -1821,12 +2005,12 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
                 </div>
                 <div>
                   <h3 className="text-sm font-bold text-slate-900 leading-tight">
-                    Sürücü Bildirim Merkezi
+                    Saha & Rampa Bildirimleri
                   </h3>
                   <span className="text-[11px] text-slate-400">
                     {bildirimler.length > 0
-                      ? `${bildirimler.length} bildirim • Okunanlar pasif görünür`
-                      : 'Terminal operatörünün ilettiği anlık mesajlar'}
+                      ? `${bildirimler.length} operasyon bildirimi`
+                      : 'Rampa çağrısı ve sevk bildirimleri'}
                   </span>
                 </div>
               </div>
@@ -1845,8 +2029,8 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
               {bildirimler.length === 0 ? (
                 <div className="py-12 text-center text-slate-400 space-y-2">
                   <Inbox className="w-8 h-8 mx-auto text-slate-300" />
-                  <p className="text-xs font-semibold">Bildirim kutunuz temiz.</p>
-                  <p className="text-[11px] text-slate-400">Operatör rampa atadığında veya sevk işlemi yaptığında burada belirecektir.</p>
+                  <p className="text-xs font-semibold">Operasyon bildiriminiz yok.</p>
+                  <p className="text-[11px] text-slate-400">Rampa ataması, irsaliye ve sevk güncellemeleri burada görünür.</p>
                 </div>
               ) : (
                 bildirimler.map((b) => {
@@ -1889,7 +2073,7 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
                           </span>
                           <button
                             type="button"
-                            onClick={() => handleBildirimSil(b.id)}
+                            onClick={() => handleBildirimSil(b.id, 'OPERASYON')}
                             title="Bildirimi sil"
                             className="p-1 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition cursor-pointer"
                           >
@@ -1927,7 +2111,7 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
               {bildirimler.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => handleBildirimleriTemizle(false)}
+                  onClick={() => handleBildirimleriTemizle(false, 'OPERASYON')}
                   className="px-3.5 py-2.5 rounded-xl border border-red-200 bg-red-50/70 hover:bg-red-100 text-red-700 text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer shrink-0"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
@@ -1942,7 +2126,285 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
                 Tamam
               </button>
             </div>
+          </div>
+        </div>
+      )}
 
+      {/* ================= YÖNETİCİ DUYURU & İHLAL TUTANAKLARI MODALI ================= */}
+      {yoneticiModalAcik && (
+        <div
+          onClick={handleYoneticiModalKapat}
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-3xl p-6 sm:p-7 max-w-lg w-full shadow-2xl border border-slate-200 relative animate-fade-in flex flex-col max-h-[86vh]"
+          >
+            <div className="flex items-center justify-between pb-4 border-b border-slate-100">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-slate-900 text-white flex items-center justify-center">
+                  <Megaphone className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 leading-tight">
+                    Duyurular & İhlal Tutanaklarım
+                  </h3>
+                  <span className="text-[11px] text-slate-400">
+                    Yönetim mesajları ve araç ceza puanı kaydı
+                  </span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleYoneticiModalKapat}
+                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-100 transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* İç Sekmeler: Mesajlar vs İhlal Sicili */}
+            <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-2xl my-3">
+              <button
+                type="button"
+                onClick={() => setYoneticiModalSekme('mesajlar')}
+                className={`py-2 px-3 rounded-xl text-xs font-semibold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                  yoneticiModalSekme === 'mesajlar'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <Megaphone className="w-3.5 h-3.5" />
+                <span>Yönetici Mesajları ({yoneticiMesajlari.length})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setYoneticiModalSekme('ihlaller')}
+                className={`py-2 px-3 rounded-xl text-xs font-semibold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                  yoneticiModalSekme === 'ihlaller'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <ShieldAlert className="w-3.5 h-3.5 text-amber-600" />
+                <span>İhlal Tutanaklarım ({surucuIhlalleri.length})</span>
+              </button>
+            </div>
+
+            {/* İçerik Alanı */}
+            <div className="flex-1 overflow-y-auto py-1 space-y-2.5 pr-1">
+              {yoneticiModalSekme === 'mesajlar' ? (
+                yoneticiMesajlari.length === 0 ? (
+                  <div className="py-12 text-center text-slate-400 space-y-2">
+                    <Megaphone className="w-8 h-8 mx-auto text-slate-300" />
+                    <p className="text-xs font-semibold">Yönetici duyurusu veya uyarısı bulunmuyor.</p>
+                    <p className="text-[11px] text-slate-400">Filo genel duyuruları ve tutanak bildirimleri burada saklanır.</p>
+                  </div>
+                ) : (
+                  yoneticiMesajlari.map((m) => {
+                    const yeniMi = !m.okundu || yeniGorulenYoneticiIds.includes(m.id);
+                    const acilMi = m.tip === 'YONETICI_ACIL' || m.tip === 'IHLAL_BILDIRIMI';
+                    return (
+                      <div
+                        key={m.id}
+                        className={`p-3.5 rounded-2xl border text-xs space-y-1.5 ${
+                          acilMi && yeniMi
+                            ? 'bg-red-50 border-red-200 text-red-950'
+                            : yeniMi
+                            ? 'bg-slate-900 border-slate-800 text-white'
+                            : 'bg-slate-50 border-slate-200 text-slate-600'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase shrink-0 ${
+                              m.tip === 'IHLAL_BILDIRIMI'
+                                ? 'bg-red-600 text-white'
+                                : m.tip === 'YONETICI_ACIL'
+                                ? 'bg-amber-500 text-white'
+                                : 'bg-blue-600 text-white'
+                            }`}>
+                              {m.tip === 'IHLAL_BILDIRIMI' ? 'Tutanak' : m.tip === 'YONETICI_ACIL' ? 'Acil' : 'Duyuru'}
+                            </span>
+                            <span className={`font-bold truncate ${yeniMi && !acilMi ? 'text-white' : 'text-slate-900'}`}>
+                              {m.baslik}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className={`text-[10px] font-mono ${yeniMi && !acilMi ? 'text-slate-300' : 'text-slate-400'}`}>
+                              {new Date(m.olusturulma_tarihi).toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit' })}{' '}
+                              {new Date(m.olusturulma_tarihi).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleBildirimSil(m.id, 'YONETICI')}
+                              className="p-1 rounded-lg text-slate-400 hover:text-red-600 transition cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                        <p className={`text-[11px] leading-relaxed ${yeniMi && !acilMi ? 'text-slate-200' : 'text-slate-600'}`}>
+                          {m.mesaj}
+                        </p>
+                      </div>
+                    );
+                  })
+                )
+              ) : (
+                <div className="space-y-3">
+                  {/* Aktif Ceza Puanı Özeti */}
+                  <div className={`p-3.5 rounded-2xl border flex items-center justify-between ${
+                    acikCezaPuani >= 60
+                      ? 'bg-red-50 border-red-200 text-red-900'
+                      : acikCezaPuani >= 30
+                      ? 'bg-amber-50 border-amber-200 text-amber-900'
+                      : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  }`}>
+                    <div>
+                      <span className="text-[10px] font-bold uppercase tracking-wider block opacity-75">
+                        Aktif Ceza Puanım
+                      </span>
+                      <span className="text-xs font-semibold">
+                        {acikCezaPuani >= 60
+                          ? 'Yüksek risk — yönetici incelemesinde'
+                          : acikCezaPuani >= 30
+                          ? 'Dikkat sınırındasınız'
+                          : 'Siciliniz temiz / normal'}
+                      </span>
+                    </div>
+                    <span className="text-xl font-bold font-mono">{acikCezaPuani} Puan</span>
+                  </div>
+
+                  {surucuIhlalleri.length === 0 ? (
+                    <div className="py-10 text-center text-slate-400 space-y-2">
+                      <ShieldCheck className="w-8 h-8 mx-auto text-emerald-500" />
+                      <p className="text-xs font-semibold text-slate-600">Plakanıza kayıtlı ihlal tutanağı yok.</p>
+                    </div>
+                  ) : (
+                    surucuIhlalleri.map((ihlal) => (
+                      <div key={ihlal.id} className="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/70 text-xs space-y-1.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <span className="font-bold text-slate-900 block">{ihlal.ihlal_tipi}</span>
+                            <span className="text-[10px] text-slate-400">
+                              {ihlal.sehir} • {new Date(ihlal.tarih).toLocaleString('tr-TR', { dateStyle: 'short', timeStyle: 'short' })}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="font-mono font-bold text-slate-700">-{ihlal.ceza_puani}</span>
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                              ihlal.durum === 'ACIK'
+                                ? 'bg-red-50 text-red-700 border-red-200'
+                                : ihlal.durum === 'ITIRAZ_EDILDI'
+                                ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                : ihlal.durum === 'COZULDU'
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : 'bg-slate-100 text-slate-500 border-slate-200'
+                            }`}>
+                              {ihlal.durum === 'ACIK'
+                                ? 'Açık'
+                                : ihlal.durum === 'ITIRAZ_EDILDI'
+                                ? 'İtiraz İnceleniyor'
+                                : ihlal.durum === 'COZULDU'
+                                ? 'Çözüldü'
+                                : 'İptal'}
+                            </span>
+                          </div>
+                        </div>
+                        {ihlal.aciklama && <p className="text-[11px] text-slate-600">{ihlal.aciklama}</p>}
+                        {ihlal.itiraz_nedeni && (
+                          <div className="p-2 rounded-xl bg-amber-50/80 border border-amber-200/80 text-[11px] text-amber-900 space-y-0.5">
+                            <span className="font-bold text-[10px] uppercase tracking-wider text-amber-700 block">
+                              İtiraz Gerekçem {ihlal.itiraz_sonucu === 'RED' ? '• Reddedildi' : ihlal.itiraz_sonucu === 'KABUL' ? '• Kabul Edildi' : '• Yönetici İncelemesinde'}
+                            </span>
+                            <p>{ihlal.itiraz_nedeni}</p>
+                          </div>
+                        )}
+                        {ihlal.cozum_notu && (
+                          <p className={`text-[10px] font-medium ${ihlal.itiraz_sonucu === 'RED' ? 'text-red-700' : 'text-emerald-700'}`}>
+                            Yönetici Notu: {ihlal.cozum_notu}
+                          </p>
+                        )}
+                        {ihlal.durum === 'ACIK' && !ihlal.itiraz_sonucu && (
+                          <div className="pt-1">
+                            {itirazAcikIhlalId === ihlal.id ? (
+                              <div className="p-2.5 rounded-xl bg-white border border-slate-200 space-y-2">
+                                <textarea
+                                  rows={2}
+                                  value={itirazMetni}
+                                  onChange={(e) => setItirazMetni(e.target.value)}
+                                  placeholder="İtiraz gerekçenizi yazın (örn: Kiosk barkod okuyucu arızalıydı, saha görevlisi teyit etti)..."
+                                  className="w-full px-2.5 py-2 rounded-lg border border-slate-200 text-[11px] text-slate-800 outline-none focus:border-amber-400 resize-none"
+                                />
+                                {itirazHata && (
+                                  <p className="text-[10px] font-semibold text-red-600">{itirazHata}</p>
+                                )}
+                                <div className="flex items-center justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setItirazAcikIhlalId(null);
+                                      setItirazMetni('');
+                                      setItirazHata(null);
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    Vazgeç
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={itirazGonderiliyor}
+                                    onClick={() => handleIhlalItirazGonder(ihlal.id)}
+                                    className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer"
+                                  >
+                                    {itirazGonderiliyor ? 'Gönderiliyor...' : 'İtirazı Gönder'}
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setItirazAcikIhlalId(ihlal.id);
+                                  setItirazMetni('');
+                                  setItirazHata(null);
+                                }}
+                                className="px-2.5 py-1 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[11px] font-semibold transition cursor-pointer"
+                              >
+                                Tutanağa İtiraz Et
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="pt-3 border-t border-slate-100 flex items-center gap-2">
+              {yoneticiModalSekme === 'mesajlar' && yoneticiMesajlari.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleBildirimleriTemizle(false, 'YONETICI')}
+                  className="px-3.5 py-2.5 rounded-xl border border-red-200 bg-red-50/70 hover:bg-red-100 text-red-700 text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Mesajları Sil</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleYoneticiModalKapat}
+                className="flex-1 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer"
+              >
+                Tamam
+              </button>
+            </div>
           </div>
         </div>
       )}

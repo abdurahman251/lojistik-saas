@@ -57,24 +57,25 @@ authRouter.post('/login', girisRateLimiter, async (req: Request, res: Response):
       return;
     }
 
-    // 1. Yönetici Onay Durumu Kontrolü (Sürücüler için)
-    if (kullanici.rol === 'SURUCU') {
-      if (kullanici.onay_durumu === 'BEKLEMEDE') {
-        res.status(403).json({
-          basarili: false,
-          onayBekliyor: true,
-          mesaj: 'Tır ve sürücü kaydınız henüz yönetici onayı beklemektedir. Yönetici onayının ardından sisteme giriş yapabilirsiniz.',
-        });
-        return;
-      }
+    // 1. Yönetici Onay / Aktiflik Durumu Kontrolü
+    if (kullanici.rol === 'SURUCU' && kullanici.onay_durumu === 'BEKLEMEDE') {
+      res.status(403).json({
+        basarili: false,
+        onayBekliyor: true,
+        mesaj: 'Tır ve sürücü kaydınız henüz yönetici onayı beklemektedir. Yönetici onayının ardından sisteme giriş yapabilirsiniz.',
+      });
+      return;
+    }
 
-      if (kullanici.onay_durumu === 'REDDEDILDI') {
-        res.status(403).json({
-          basarili: false,
-          mesaj: 'Tır kayıt başvurunuz filo yöneticisi tarafından onaylanmamıştır. Lütfen yönetim ile iletişime geçin.',
-        });
-        return;
-      }
+    if (kullanici.rol !== 'YONETICI' && kullanici.onay_durumu === 'REDDEDILDI') {
+      res.status(403).json({
+        basarili: false,
+        mesaj:
+          kullanici.rol === 'SURUCU'
+            ? 'Tır kayıt başvurunuz veya hesabınız filo yöneticisi tarafından askıya alınmıştır. Lütfen yönetim ile iletişime geçin.'
+            : 'Terminal personel hesabınız yönetici tarafından pasife alınmıştır.',
+      });
+      return;
     }
 
     // Giriş başarılı: Hatalı deneme sayacını sıfırla
