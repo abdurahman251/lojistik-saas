@@ -312,7 +312,53 @@ function tarihBicimle(deger?: string | null): string {
 
 export default function YoneticiPaneli({ kullanici, onCikis }: YoneticiPaneliProps) {
   // Üst Modül Sekmesi
-  const [anaSekme, setAnaSekme] = useState<'kontrol' | 'seferler' | 'ihlal' | 'filo'>('kontrol');
+  const [anaSekme, setAnaSekme] = useState<'kontrol' | 'yuk' | 'seferler' | 'ihlal' | 'filo'>('kontrol');
+
+  // Modül 6: Yük Havuzu & Sefer Atama State'leri
+  const [yukler, setYukler] = useState<Array<{
+    id: string;
+    musteri_adi: string;
+    kalkis_sehri: string;
+    varis_sehri: string;
+    yuk_cinsi: string;
+    tonaj_kg: number;
+    palet_sayisi: number;
+    navlun_tl: number;
+    oncelik: 'NORMAL' | 'ACIL';
+    notlar?: string | null;
+    durum: 'HAVUZDA' | 'ATANDI' | 'YOLDA' | 'TESLIM_EDILDI' | 'IPTAL';
+    atanan_plaka?: string | null;
+    qr_kod?: string | null;
+    baslangic_tarihi?: string | null;
+    bitis_tarihi?: string | null;
+    olusturulma_tarihi: string;
+  }>>([]);
+  const [yukOzet, setYukOzet] = useState({ havuzda: 0, atandi: 0, yolda: 0, teslim: 0, toplamNavlun: 0 });
+  const [musaitSuruculer, setMusaitSuruculer] = useState<Array<{ id: string; kullanici_adi: string; plaka: string; sehir: string; aktif_sefer_var: boolean }>>([]);
+  const [yukYukleniyor, setYukYukleniyor] = useState(false);
+  const [yeniYukModalAcik, setYeniYukModalAcik] = useState(false);
+  const [yeniYukForm, setYeniYukForm] = useState({
+    musteriAdi: '',
+    kalkisSehri: 'ISTANBUL',
+    varisSehri: 'ANKARA',
+    yukCinsi: '',
+    tonajKg: '20000',
+    paletSayisi: '28',
+    navlunTl: '24500',
+    oncelik: 'NORMAL',
+    notlar: '',
+    baslangicTarihi: new Date().toISOString().split('T')[0],
+    bitisTarihi: new Date(Date.now() + 3 * 86400000).toISOString().split('T')[0],
+    hedefPlaka: '',
+    randevuTarihi: new Date().toISOString().split('T')[0],
+    randevuSaati: '10:00',
+  });
+  const [yukAtaModalId, setYukAtaModalId] = useState<string | null>(null);
+  const [yukAtaForm, setYukAtaForm] = useState({
+    hedefPlaka: '',
+    randevuTarihi: new Date().toISOString().split('T')[0],
+    randevuSaati: '10:00',
+  });
 
   // Modül 1: Kontrol Kulesi State'leri
   const [kontrolKulesi, setKontrolKulesi] = useState<KontrolKulesiVerisi | null>(null);
@@ -401,8 +447,6 @@ export default function YoneticiPaneli({ kullanici, onCikis }: YoneticiPaneliPro
   const haritaKapsayiciRef = useRef<HTMLDivElement | null>(null);
   const haritaRef = useRef<L.Map | null>(null);
   const katmanGrubuRef = useRef<L.LayerGroup | null>(null);
-  const tileLayerRef = useRef<L.TileLayer | null>(null);
-  const [haritaStili, setHaritaStili] = useState<'kurumsal' | 'koyu' | 'standart'>('kurumsal');
   const [gpsSimulasyonAktif, setGpsSimulasyonAktif] = useState(false);
   const [simulasyonHizi, setSimulasyonHizi] = useState<30 | 60 | 120>(60);
 
@@ -516,6 +560,114 @@ export default function YoneticiPaneli({ kullanici, onCikis }: YoneticiPaneliPro
       ihlalleriGetir(false);
     }
   }, [anaSekme, ihlalDurumFiltre, ihlalSeviyeFiltre, ihlalSehirFiltre, ihlalArama]);
+
+  // Modül 6: Yük Havuzu Verilerini Çek
+  const yukHavuzunuGetir = async (sessiz: boolean = false) => {
+    if (!sessiz) setYukYukleniyor(true);
+    try {
+      const res = await authFetch('/api/admin/yuk-havuzu');
+      const data = await res.json();
+      if (data.basarili) {
+        setYukler(data.yukler || []);
+        setYukOzet(data.ozet || { havuzda: 0, atandi: 0, yolda: 0, teslim: 0, toplamNavlun: 0 });
+        setMusaitSuruculer(data.suruculer || []);
+      }
+    } catch (err) {
+      console.error('Yük havuzu alınamadı:', err);
+    } finally {
+      if (!sessiz) setYukYukleniyor(false);
+    }
+  };
+
+  useEffect(() => {
+    yukHavuzunuGetir(true);
+  }, []);
+
+  useEffect(() => {
+    if (anaSekme === 'yuk') {
+      yukHavuzunuGetir(false);
+    }
+  }, [anaSekme]);
+
+  const handleYukOlustur = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBildirim(null);
+    try {
+      const res = await authFetch('/api/admin/yuk-olustur', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(yeniYukForm),
+      });
+      const data = await res.json();
+      if (data.basarili) {
+        setBildirim({ tur: 'basari', mesaj: data.mesaj });
+        setYeniYukModalAcik(false);
+        setYeniYukForm({
+          musteriAdi: '',
+          kalkisSehri: 'ISTANBUL',
+          varisSehri: 'ANKARA',
+          yukCinsi: '',
+          tonajKg: '20000',
+          paletSayisi: '28',
+          navlunTl: '24500',
+          oncelik: 'NORMAL',
+          notlar: '',
+          baslangicTarihi: new Date().toISOString().split('T')[0],
+          bitisTarihi: new Date(Date.now() + 3 * 86400000).toISOString().split('T')[0],
+          hedefPlaka: '',
+          randevuTarihi: new Date().toISOString().split('T')[0],
+          randevuSaati: '10:00',
+        });
+        await Promise.all([yukHavuzunuGetir(true), verileriGetir(true)]);
+      } else {
+        setBildirim({ tur: 'hata', mesaj: data.mesaj || 'Yük oluşturulamadı.' });
+      }
+    } catch {
+      setBildirim({ tur: 'hata', mesaj: 'Bağlantı hatası oluştu.' });
+    }
+  };
+
+  const handleYukAta = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!yukAtaModalId || !yukAtaForm.hedefPlaka) return;
+    setBildirim(null);
+    try {
+      const res = await authFetch(`/api/admin/yuk-ata/${yukAtaModalId}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(yukAtaForm),
+      });
+      const data = await res.json();
+      if (data.basarili) {
+        setBildirim({ tur: 'basari', mesaj: data.mesaj });
+        setYukAtaModalId(null);
+        await Promise.all([yukHavuzunuGetir(true), verileriGetir(true)]);
+      } else {
+        setBildirim({ tur: 'hata', mesaj: data.mesaj || 'Yük atanamadı.' });
+      }
+    } catch {
+      setBildirim({ tur: 'hata', mesaj: 'Atama sırasında bağlantı hatası oluştu.' });
+    }
+  };
+
+  const handleYukIptal = async (id: string) => {
+    setIslemYapiliyorId(id);
+    setBildirim(null);
+    try {
+      const res = await authFetch(`/api/admin/yuk-iptal/${id}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (data.basarili) {
+        setBildirim({ tur: 'basari', mesaj: data.mesaj });
+        await Promise.all([yukHavuzunuGetir(true), verileriGetir(true)]);
+      } else {
+        setBildirim({ tur: 'hata', mesaj: data.mesaj || 'Yük iptal edilemedi.' });
+      }
+    } catch {
+      setBildirim({ tur: 'hata', mesaj: 'Bağlantı hatası oluştu.' });
+    } finally {
+      setIslemYapiliyorId(null);
+    }
+  };
 
   const handleIhlalEkle = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -784,12 +936,11 @@ export default function YoneticiPaneli({ kullanici, onCikis }: YoneticiPaneliPro
       zoomControl: true,
     });
 
-    // Kurumsal sade harita karoları (varsayılan)
-    const ilkTile = L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-      attribution: '&copy; OpenStreetMap &copy; CARTO',
+    // OpenStreetMap harita karoları
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap',
       maxZoom: 18,
     }).addTo(harita);
-    tileLayerRef.current = ilkTile;
 
     const katman = L.layerGroup().addTo(harita);
     haritaRef.current = harita;
@@ -811,29 +962,8 @@ export default function YoneticiPaneli({ kullanici, onCikis }: YoneticiPaneliPro
       harita.remove();
       haritaRef.current = null;
       katmanGrubuRef.current = null;
-      tileLayerRef.current = null;
     };
   }, [anaSekme]);
-
-  // Harita Altlığı (Sade / Koyu / OSM) Değiştir
-  useEffect(() => {
-    const harita = haritaRef.current;
-    if (!harita || anaSekme !== 'kontrol') return;
-    if (tileLayerRef.current) {
-      harita.removeLayer(tileLayerRef.current);
-    }
-    const url =
-      haritaStili === 'koyu'
-        ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
-        : haritaStili === 'standart'
-        ? 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
-        : 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png';
-    const yeniTile = L.tileLayer(url, {
-      attribution: '&copy; OpenStreetMap',
-      maxZoom: 18,
-    }).addTo(harita);
-    tileLayerRef.current = yeniTile;
-  }, [haritaStili, anaSekme]);
 
   // Canlı GPS Simülasyonu (Veritabanına gerçek otoyol koordinatı yazar)
   useEffect(() => {
@@ -889,7 +1019,7 @@ export default function YoneticiPaneli({ kullanici, onCikis }: YoneticiPaneliPro
     // 1. Otoyol Koridor Çizgileri (Gerçek OSRM Geometrisi)
     kontrolKulesi.koridorlar.forEach((koridor) => {
       L.polyline(koridor.noktalar, {
-        color: haritaStili === 'koyu' ? '#475569' : '#94a3b8',
+        color: '#94a3b8',
         weight: 2.5,
         opacity: secilenHaritaArac ? 0.3 : 0.65,
         dashArray: '6, 6',
@@ -974,7 +1104,7 @@ export default function YoneticiPaneli({ kullanici, onCikis }: YoneticiPaneliPro
         haritaRef.current?.flyTo([arac.enlem, arac.boylam], 9, { duration: 0.7 });
       });
     });
-  }, [anaSekme, kontrolKulesi, secilenHaritaArac?.id, haritaStili]);
+  }, [anaSekme, kontrolKulesi, secilenHaritaArac?.id]);
 
   // Haritayı Tüm Türkiye'ye Sıfırla
   const haritayiSifirla = () => {
@@ -1191,6 +1321,24 @@ export default function YoneticiPaneli({ kullanici, onCikis }: YoneticiPaneliPro
 
             <button
               type="button"
+              onClick={() => setAnaSekme('yuk')}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer ${
+                anaSekme === 'yuk'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <Package className="w-3.5 h-3.5" />
+              <span>Yük Havuzu</span>
+              {yukOzet.havuzda > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-blue-600 text-white font-bold">
+                  {yukOzet.havuzda}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setAnaSekme('seferler')}
               className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer ${
                 anaSekme === 'seferler'
@@ -1244,6 +1392,7 @@ export default function YoneticiPaneli({ kullanici, onCikis }: YoneticiPaneliPro
             <button
               onClick={() => {
                 verileriGetir(false);
+                if (anaSekme === 'yuk') yukHavuzunuGetir(false);
                 if (anaSekme === 'seferler') seferleriGetir(false);
                 if (anaSekme === 'ihlal') ihlalleriGetir(false);
               }}
@@ -1535,22 +1684,6 @@ export default function YoneticiPaneli({ kullanici, onCikis }: YoneticiPaneliPro
                       >
                         Sıfırla
                       </button>
-                    </div>
-
-                    {/* Harita Katmanı Seçici */}
-                    <div className="inline-flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200/80 text-[10px] font-bold">
-                      {(['kurumsal', 'koyu', 'standart'] as const).map((stil) => (
-                        <button
-                          key={stil}
-                          type="button"
-                          onClick={() => setHaritaStili(stil)}
-                          className={`px-2 py-1 rounded-lg transition cursor-pointer ${
-                            haritaStili === stil ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
-                          }`}
-                        >
-                          {stil === 'kurumsal' ? 'Sade' : stil === 'koyu' ? 'Koyu' : 'OSM'}
-                        </button>
-                      ))}
                     </div>
 
                     {(odakliSehir || secilenHaritaArac) && (
@@ -2424,6 +2557,177 @@ export default function YoneticiPaneli({ kullanici, onCikis }: YoneticiPaneliPro
                           </tr>
                         );
                       })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ===================================================================== */}
+        {/* MODÜL 6: YÜK HAVUZU & DİREKT SEFER ATAMA MERKEZİ                      */}
+        {/* ===================================================================== */}
+        {anaSekme === 'yuk' && (
+          <div className="space-y-6">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+              <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-2xs">
+                <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Havuzda Bekleyen</span>
+                <div className="text-2xl font-bold font-mono text-blue-600 mt-1">{yukOzet.havuzda}</div>
+                <p className="text-[11px] text-slate-500 mt-0.5">Sürücü seçimine açık yükler</p>
+              </div>
+              <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-2xs">
+                <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Atandı / Yolda</span>
+                <div className="text-2xl font-bold font-mono text-amber-600 mt-1">{yukOzet.atandi + yukOzet.yolda}</div>
+                <p className="text-[11px] text-slate-500 mt-0.5">{yukOzet.atandi} beklemede • {yukOzet.yolda} yolda</p>
+              </div>
+              <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-2xs">
+                <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Teslim Edilen</span>
+                <div className="text-2xl font-bold font-mono text-emerald-600 mt-1">{yukOzet.teslim}</div>
+                <p className="text-[11px] text-slate-500 mt-0.5">Tamamlanan iş emirleri</p>
+              </div>
+              <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-2xs">
+                <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Toplam Navlun</span>
+                <div className="text-2xl font-bold font-mono text-slate-900 mt-1">{yukOzet.toplamNavlun.toLocaleString('tr-TR')} ₺</div>
+                <p className="text-[11px] text-slate-500 mt-0.5">Aktif & tamamlanan iş hacmi</p>
+              </div>
+            </div>
+
+            <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden">
+              <div className="px-5 py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">Yük Havuzu & Sefer Dağıtım Masası</h3>
+                  <p className="text-[11px] text-slate-400">
+                    Buradan açtığınız yükler sürücülerin ekranındaki Yük Havuzuna düşer veya seçtiğiniz TIR’a QR koduyla direkt atanır.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setYeniYukModalAcik(true)}
+                  className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer flex items-center gap-1.5 shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Yeni Yük Emri Oluştur</span>
+                </button>
+              </div>
+
+              {yukYukleniyor && yukler.length === 0 ? (
+                <div className="p-10 text-center text-xs text-slate-400">Yük havuzu yükleniyor...</div>
+              ) : yukler.length === 0 ? (
+                <div className="p-10 text-center text-xs text-slate-400 space-y-2">
+                  <Package className="w-8 h-8 mx-auto text-slate-300" />
+                  <p className="font-semibold text-slate-600">Henüz oluşturulmuş yük emri yok.</p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50/90 text-slate-500 font-bold border-b border-slate-200 uppercase tracking-wider text-[10px]">
+                      <tr>
+                        <th className="py-3 px-4">Müşteri & Öncelik</th>
+                        <th className="py-3 px-4">Güzergah</th>
+                        <th className="py-3 px-4">Yük & Tonaj</th>
+                        <th className="py-3 px-4">Navlun</th>
+                        <th className="py-3 px-4">Atanan Plaka / QR</th>
+                        <th className="py-3 px-4">Durum</th>
+                        <th className="py-3 px-4 text-right">Aksiyon</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {yukler.map((y) => (
+                        <tr key={y.id} className="hover:bg-slate-50/70 transition">
+                          <td className="py-3 px-4">
+                            <div className="font-bold text-slate-900">{y.musteri_adi}</div>
+                            {y.notlar && (
+                              <div className="text-[10px] text-slate-500 mt-0.5 line-clamp-1">{y.notlar}</div>
+                            )}
+                            {y.oncelik === 'ACIL' && (
+                              <span className="inline-block mt-0.5 px-2 py-0.5 rounded-full text-[9px] font-bold bg-red-100 text-red-700">
+                                ACİL SEVK
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="font-semibold text-slate-800">{y.kalkis_sehri} → {y.varis_sehri}</div>
+                            {y.baslangic_tarihi && y.bitis_tarihi && (
+                              <div className="text-[10px] font-mono text-slate-500 mt-0.5">
+                                {new Date(y.baslangic_tarihi).toLocaleDateString('tr-TR', { day: '2-digit', month: 'short' })} – {new Date(y.bitis_tarihi).toLocaleDateString('tr-TR', { day: '2-digit', month: 'short' })}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="font-medium text-slate-800">{y.yuk_cinsi}</div>
+                            <div className="text-[10px] text-slate-500 font-mono">
+                              {y.tonaj_kg.toLocaleString('tr-TR')} kg • {y.palet_sayisi} Palet
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 font-mono font-bold text-slate-900">
+                            {y.navlun_tl > 0 ? `${y.navlun_tl.toLocaleString('tr-TR')} ₺` : '-'}
+                          </td>
+                          <td className="py-3 px-4">
+                            {y.atanan_plaka ? (
+                              <div>
+                                <span className="font-mono font-bold text-slate-900">{y.atanan_plaka}</span>
+                                {y.qr_kod && <div className="text-[10px] font-mono text-slate-400">{y.qr_kod}</div>}
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-slate-400">Havuzda serbest</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4">
+                            <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                              y.durum === 'HAVUZDA'
+                                ? 'bg-blue-50 text-blue-700 border-blue-200'
+                                : y.durum === 'ATANDI'
+                                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                : y.durum === 'YOLDA'
+                                ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                : y.durum === 'TESLIM_EDILDI'
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : 'bg-slate-100 text-slate-500 border-slate-200'
+                            }`}>
+                              {y.durum === 'HAVUZDA'
+                                ? 'Havuzda'
+                                : y.durum === 'ATANDI'
+                                ? 'Atandı'
+                                : y.durum === 'YOLDA'
+                                ? 'Yolda'
+                                : y.durum === 'TESLIM_EDILDI'
+                                ? 'Teslim Edildi'
+                                : 'İptal'}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              {y.durum === 'HAVUZDA' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setYukAtaModalId(y.id);
+                                    setYukAtaForm({
+                                      hedefPlaka: musaitSuruculer.find((s) => !s.aktif_sefer_var)?.plaka || '',
+                                      randevuTarihi: new Date().toISOString().split('T')[0],
+                                      randevuSaati: '10:00',
+                                    });
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 text-[11px] font-semibold cursor-pointer"
+                                >
+                                  Plakaya Ata
+                                </button>
+                              )}
+                              {(y.durum === 'HAVUZDA' || y.durum === 'ATANDI') && (
+                                <button
+                                  type="button"
+                                  disabled={islemYapiliyorId === y.id}
+                                  onClick={() => handleYukIptal(y.id)}
+                                  className="px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 text-[11px] font-semibold cursor-pointer"
+                                >
+                                  İptal
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
                     </tbody>
                   </table>
                 </div>
@@ -3458,6 +3762,267 @@ export default function YoneticiPaneli({ kullanici, onCikis }: YoneticiPaneliPro
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* YENİ YÜK EMRİ OLUŞTUR MODALI */}
+      {yeniYukModalAcik && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-lg overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900">Yeni Yük Emri Oluştur</h3>
+              <button type="button" onClick={() => setYeniYukModalAcik(false)} className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleYukOlustur} className="p-6 space-y-3.5 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Müşteri / Firma</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Örn: Arçelik A.Ş."
+                    value={yeniYukForm.musteriAdi}
+                    onChange={(e) => setYeniYukForm({ ...yeniYukForm, musteriAdi: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-slate-900 outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Yük Cinsi</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Örn: Paletli Beyaz Eşya"
+                    value={yeniYukForm.yukCinsi}
+                    onChange={(e) => setYeniYukForm({ ...yeniYukForm, yukCinsi: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-slate-900 outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Kalkış Terminali</label>
+                  <select
+                    value={yeniYukForm.kalkisSehri}
+                    onChange={(e) => setYeniYukForm({ ...yeniYukForm, kalkisSehri: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-slate-900 outline-none"
+                  >
+                    <option value="ISTANBUL">İstanbul</option>
+                    <option value="ANKARA">Ankara</option>
+                    <option value="IZMIR">İzmir</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Varış Terminali</label>
+                  <select
+                    value={yeniYukForm.varisSehri}
+                    onChange={(e) => setYeniYukForm({ ...yeniYukForm, varisSehri: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-slate-900 outline-none"
+                  >
+                    <option value="ANKARA">Ankara</option>
+                    <option value="ISTANBUL">İstanbul</option>
+                    <option value="IZMIR">İzmir</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Tonaj (kg)</label>
+                  <input
+                    type="number"
+                    min={500}
+                    required
+                    value={yeniYukForm.tonajKg}
+                    onChange={(e) => setYeniYukForm({ ...yeniYukForm, tonajKg: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-slate-900 outline-none font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Palet</label>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={yeniYukForm.paletSayisi}
+                    onChange={(e) => setYeniYukForm({ ...yeniYukForm, paletSayisi: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-slate-900 outline-none font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Navlun (₺)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    required
+                    value={yeniYukForm.navlunTl}
+                    onChange={(e) => setYeniYukForm({ ...yeniYukForm, navlunTl: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-slate-900 outline-none font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Yükleme Başlangıç Tarihi</label>
+                  <input
+                    type="date"
+                    required
+                    value={yeniYukForm.baslangicTarihi}
+                    onChange={(e) => setYeniYukForm({ ...yeniYukForm, baslangicTarihi: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-slate-900 outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Son Geçerlilik Tarihi</label>
+                  <input
+                    type="date"
+                    required
+                    min={yeniYukForm.baslangicTarihi}
+                    value={yeniYukForm.bitisTarihi}
+                    onChange={(e) => setYeniYukForm({ ...yeniYukForm, bitisTarihi: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-slate-900 outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Öncelik</label>
+                  <select
+                    value={yeniYukForm.oncelik}
+                    onChange={(e) => setYeniYukForm({ ...yeniYukForm, oncelik: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-slate-900 outline-none"
+                  >
+                    <option value="NORMAL">Normal</option>
+                    <option value="ACIL">Acil Sevk</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Dağıtım Şekli</label>
+                  <select
+                    value={yeniYukForm.hedefPlaka}
+                    onChange={(e) => setYeniYukForm({ ...yeniYukForm, hedefPlaka: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-slate-900 outline-none"
+                  >
+                    <option value="">Açık Yük Havuzuna Bırak</option>
+                    {musaitSuruculer.map((s) => (
+                      <option key={s.id} value={s.plaka} disabled={s.aktif_sefer_var}>
+                        Direkt Ata: {s.plaka} {s.aktif_sefer_var ? '(Seferde)' : '(Müsait)'}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Operasyon / Teslimat Notu (Opsiyonel)</label>
+                <textarea
+                  rows={2}
+                  placeholder="Örn: Frigorifik dorse (+4°C), teslimatta randevulu boşaltma yapılacaktır..."
+                  value={yeniYukForm.notlar}
+                  onChange={(e) => setYeniYukForm({ ...yeniYukForm, notlar: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-slate-900 outline-none resize-none"
+                />
+              </div>
+
+              {yeniYukForm.hedefPlaka && (
+                <div className="grid grid-cols-2 gap-3 p-3 rounded-2xl bg-blue-50/70 border border-blue-200">
+                  <div>
+                    <label className="block font-semibold text-blue-900 mb-1">Kapı Giriş Tarihi</label>
+                    <input
+                      type="date"
+                      value={yeniYukForm.randevuTarihi}
+                      onChange={(e) => setYeniYukForm({ ...yeniYukForm, randevuTarihi: e.target.value })}
+                      className="w-full px-3 py-1.5 rounded-xl border border-blue-200 bg-white text-slate-900 outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-blue-900 mb-1">Kapı Giriş Saati</label>
+                    <input
+                      type="time"
+                      value={yeniYukForm.randevuSaati}
+                      onChange={(e) => setYeniYukForm({ ...yeniYukForm, randevuSaati: e.target.value })}
+                      className="w-full px-3 py-1.5 rounded-xl border border-blue-200 bg-white text-slate-900 outline-none"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="pt-2 flex justify-end gap-2">
+                <button type="button" onClick={() => setYeniYukModalAcik(false)} className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-semibold cursor-pointer">
+                  Vazgeç
+                </button>
+                <button type="submit" className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer">
+                  {yeniYukForm.hedefPlaka ? 'Oluştur & TIR’a Ata' : 'Havuza Yayınla'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* HAVUZDAKİ YÜKÜ PLAKAYA ATA MODALI */}
+      {yukAtaModalId && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900">Yükü Doğrudan TIR’a Ata</h3>
+              <button type="button" onClick={() => setYukAtaModalId(null)} className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleYukAta} className="p-6 space-y-4 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Müsait Araç Seçin</label>
+                <select
+                  required
+                  value={yukAtaForm.hedefPlaka}
+                  onChange={(e) => setYukAtaForm({ ...yukAtaForm, hedefPlaka: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-slate-900 outline-none"
+                >
+                  <option value="">Plaka seçiniz...</option>
+                  {musaitSuruculer.map((s) => (
+                    <option key={s.id} value={s.plaka} disabled={s.aktif_sefer_var}>
+                      {s.plaka} ({s.sehir}) {s.aktif_sefer_var ? '— Seferde' : '— Müsait'}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Kapı Tarihi</label>
+                  <input
+                    type="date"
+                    required
+                    value={yukAtaForm.randevuTarihi}
+                    onChange={(e) => setYukAtaForm({ ...yukAtaForm, randevuTarihi: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-slate-900 outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Kapı Saati</label>
+                  <input
+                    type="time"
+                    required
+                    value={yukAtaForm.randevuSaati}
+                    onChange={(e) => setYukAtaForm({ ...yukAtaForm, randevuSaati: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-slate-900 outline-none"
+                  />
+                </div>
+              </div>
+              <div className="pt-2 flex justify-end gap-2">
+                <button type="button" onClick={() => setYukAtaModalId(null)} className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-semibold cursor-pointer">
+                  Vazgeç
+                </button>
+                <button type="submit" className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer">
+                  Ata & QR Oluştur
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

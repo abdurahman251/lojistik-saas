@@ -49,7 +49,7 @@ kioskRouter.get('/arac-listesi', async (req: Request, res: Response): Promise<vo
       sorgu(
         `SELECT id, tir_id, plaka, kalkis_sehri, varis_sehri, 
                 randevu_tarihi, randevu_saati, sofor_ad_soyad, sofor_telefon, 
-                durum, is_gecikme, gecikme_suresi, evrak_durumu, qr_kod, giris_turu,
+                durum, is_gecikme, gecikme_suresi, qr_kod, giris_turu,
                 irsaliye_no, yuk_cinsi, tonaj_kg, palet_sayisi, muhur_no, sofor_imzasi, irsaliye_durumu, irsaliye_tarihi,
                 park_yeri, park_giris_zamani
          FROM randevular 
@@ -61,7 +61,7 @@ kioskRouter.get('/arac-listesi', async (req: Request, res: Response): Promise<vo
       sorgu(
         `SELECT id, tir_id, plaka, kalkis_sehri, varis_sehri, 
                 randevu_tarihi, randevu_saati, sofor_ad_soyad, sofor_telefon, 
-                durum, is_gecikme, gecikme_suresi, evrak_durumu, qr_kod, giris_turu,
+                durum, is_gecikme, gecikme_suresi, qr_kod, giris_turu,
                 irsaliye_no, yuk_cinsi, tonaj_kg, palet_sayisi, muhur_no, sofor_imzasi, irsaliye_durumu, irsaliye_tarihi,
                 park_yeri, park_giris_zamani
          FROM randevular 
@@ -106,7 +106,7 @@ kioskRouter.post('/giris-kontrol', async (req: Request, res: Response): Promise<
     const randevuRes = await sorgu(
       `SELECT * FROM randevular 
        WHERE LOWER(REPLACE(plaka, ' ', '')) = LOWER(REPLACE($1, ' ', ''))
-         AND durum IN ('BEKLEMEDE', 'SAHADA', 'OPERASYONDA', 'YOLDA')
+         AND durum IN ('BEKLEMEDE', 'SAHADA', 'OPERASYONDA', 'YUKLENDI_IMZA_BEKLIYOR', 'YOLDA')
        ORDER BY olusturulma_tarihi DESC 
        LIMIT 1`,
       [temizPlaka]
@@ -327,7 +327,7 @@ kioskRouter.post('/qr-oku', async (req: Request, res: Response): Promise<void> =
     const randevuRes = await sorgu(
       `SELECT * FROM randevular 
        WHERE (UPPER(qr_kod) = $1 OR UPPER(REPLACE(plaka, ' ', '')) = UPPER(REPLACE($1, ' ', '')) OR id::text = $1)
-         AND durum IN ('BEKLEMEDE', 'SAHADA', 'OPERASYONDA', 'YOLDA')
+         AND durum IN ('BEKLEMEDE', 'SAHADA', 'OPERASYONDA', 'YUKLENDI_IMZA_BEKLIYOR', 'YOLDA')
        ORDER BY olusturulma_tarihi DESC 
        LIMIT 1`,
       [temizKod]

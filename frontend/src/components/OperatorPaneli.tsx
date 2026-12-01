@@ -43,6 +43,9 @@ interface RampaVerisi {
   sehir: string;
   durum: 'BOS' | 'DOLU' | 'BAKIMDA';
   su_anki_randevu_id?: string | null;
+  yuk_cinsi?: string | null;
+  tonaj_kg?: number | null;
+  palet_sayisi?: number | null;
   operasyon_tipi?: 'YUK_BOSALTMA' | 'YUKLEME' | null;
   islem_baslangic?: string | null;
   plaka?: string | null;
@@ -741,9 +744,9 @@ export default function OperatorPaneli({ kullanici, onCikis }: OperatorPaneliPro
                           if (rampa.operasyon_tipi === 'YUKLEME') {
                             setSecilenIrsaliyeRampa(rampa);
                             setIrsaliyeForm({
-                              yukCinsi: 'Endüstriyel Parça & Otomotiv',
-                              tonajKg: '21400',
-                              paletSayisi: '32',
+                              yukCinsi: rampa.yuk_cinsi || 'Endüstriyel Parça & Otomotiv',
+                              tonajKg: rampa.tonaj_kg ? String(rampa.tonaj_kg) : '21400',
+                              paletSayisi: rampa.palet_sayisi ? String(rampa.palet_sayisi) : '32',
                               muhurNo: `MHR-${Math.floor(10000 + Math.random() * 90000)}`,
                             });
                             setIrsaliyeModalAcik(true);

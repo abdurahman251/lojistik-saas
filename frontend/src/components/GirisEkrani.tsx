@@ -17,6 +17,8 @@ import { KullaniciBilgisi } from '../App';
 
 interface GirisEkraniProps {
   onGirisBasarili: (kullanici: KullaniciBilgisi, token: string) => void;
+  dil?: Dil;
+  onDilDegistir?: (dil: Dil) => void;
 }
 
 type LojistikSehir = 'ISTANBUL' | 'ANKARA' | 'IZMIR';
@@ -157,8 +159,13 @@ const DEMO_GRUPLARI = [
   },
 ];
 
-export default function GirisEkrani({ onGirisBasarili }: GirisEkraniProps) {
-  const [dil, setDil] = useState<Dil>('TR');
+export default function GirisEkrani({ onGirisBasarili, dil: disDil, onDilDegistir }: GirisEkraniProps) {
+  const [icDil, setIcDil] = useState<Dil>(disDil || 'TR');
+  const dil = disDil || icDil;
+  const setDil = (yeniDil: Dil) => {
+    setIcDil(yeniDil);
+    onDilDegistir?.(yeniDil);
+  };
   const [mod, setMod] = useState<'giris' | 'kayit'>('giris');
 
   // Giriş form

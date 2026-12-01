@@ -179,7 +179,7 @@ adminRouter.get('/kontrol-kulesi', async (req: YetkiliRequest, res: Response): P
                 irsaliye_no, yuk_cinsi, tonaj_kg, palet_sayisi, irsaliye_durumu, irsaliye_tarihi,
                 park_yeri, park_giris_zamani, son_enlem, son_boylam, konum_guncelleme
          FROM randevular
-         WHERE durum IN ('BEKLEMEDE', 'SAHADA', 'OPERASYONDA', 'YOLDA')
+         WHERE durum IN ('BEKLEMEDE', 'SAHADA', 'OPERASYONDA', 'YUKLENDI_IMZA_BEKLIYOR', 'YOLDA')
          ORDER BY olusturulma_tarihi DESC`
       ),
       sorgu(`SELECT COUNT(*)::int AS sayi FROM kullanicilar WHERE rol = 'SURUCU' AND onay_durumu = 'BEKLEMEDE'`),
@@ -462,7 +462,7 @@ adminRouter.get('/seferler', async (req: YetkiliRequest, res: Response): Promise
 
     const temizDurum = durum.toString().trim().toUpperCase();
     if (temizDurum === 'AKTIF') {
-      kosullar.push(`durum IN ('BEKLEMEDE', 'SAHADA', 'OPERASYONDA', 'YOLDA')`);
+      kosullar.push(`durum IN ('BEKLEMEDE', 'SAHADA', 'OPERASYONDA', 'YUKLENDI_IMZA_BEKLIYOR', 'YOLDA')`);
     } else if (temizDurum && temizDurum !== 'TUMU') {
       params.push(temizDurum);
       kosullar.push(`durum = $${params.length}`);
@@ -566,7 +566,7 @@ adminRouter.get('/sefer-detay/:id', async (req: YetkiliRequest, res: Response): 
       `SELECT id, tir_id, plaka, kalkis_sehri, varis_sehri, randevu_tarihi, randevu_saati,
               sofor_ad_soyad, sofor_telefon, durum, is_gecikme, gecikme_suresi,
               kiosk_giris_saati, cikis_zamani, islem_bitis_zamani, olusturulma_tarihi,
-              qr_kod, evrak_durumu, giris_turu, atanan_rampa_adi, rampa_cagri_zamani, cagri_durumu,
+              qr_kod, giris_turu, atanan_rampa_adi, rampa_cagri_zamani, cagri_durumu,
               irsaliye_no, yuk_cinsi, tonaj_kg, palet_sayisi, muhur_no, sofor_imzasi,
               irsaliye_tarihi, irsaliye_durumu, park_yeri, park_giris_zamani
        FROM randevular
@@ -757,12 +757,22 @@ adminRouter.post('/ihlal-ekle', async (req: YetkiliRequest, res: Response): Prom
     const netPuan = Math.max(5, Math.min(100, Number(cezaPuani) || 20));
     const temizSehir = sehir ? sehirNormalizeEt(String(sehir)) : 'GENEL';
 
+    const aktifSeferRes = await sorgu(
+      `SELECT id FROM randevular
+       WHERE LOWER(REPLACE(plaka, ' ', '')) = LOWER($1)
+         AND durum NOT IN ('TAMAMLANDI', 'IPTAL')
+       ORDER BY olusturulma_tarihi DESC
+       LIMIT 1`,
+      [temizPlaka]
+    );
+    const aktifRandevuId = aktifSeferRes.rows[0]?.id || null;
+
     const kayitRes = await sorgu(
       `INSERT INTO ihlal_kayitlari
-        (plaka, ihlal_tipi, aciklama, sehir, seviye, ceza_puani, durum, kaynak)
-       VALUES ($1, $2, $3, $4, $5, $6, 'ACIK', 'YONETICI')
+        (randevu_id, plaka, ihlal_tipi, aciklama, sehir, seviye, ceza_puani, durum, kaynak)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'ACIK', 'YONETICI')
        RETURNING *`,
-      [temizPlaka, ihlalTipi.toString().trim(), aciklama.toString().trim(), temizSehir, gecerliSeviye, netPuan]
+      [aktifRandevuId, temizPlaka, ihlalTipi.toString().trim(), aciklama.toString().trim(), temizSehir, gecerliSeviye, netPuan]
     );
 
     if (bildirimGonder) {
@@ -1261,6 +1271,338 @@ adminRouter.delete('/personel-sil/:id', async (req: YetkiliRequest, res: Respons
   } catch (error: any) {
     console.error('Personel Silme Hatası:', error);
     res.status(500).json({ basarili: false, mesaj: 'Personel hesabı silinemedi.' });
+  }
+});
+
+// ================= MODÜL 6: YÜK HAVUZU & DİREKT SEFER ATAMA MERKEZİ =================
+
+async function yukuAracaAta(
+  yuk: any,
+  hedefPlaka: string,
+  randevuTarihi?: string,
+  randevuSaati?: string
+): Promise<{ basarili: boolean; durumKodu?: number; mesaj: string; randevu?: any }> {
+  const temizPlaka = hedefPlaka.trim().toUpperCase().replace(/\s+/g, '');
+  const surucuRes = await sorgu(
+    `SELECT id, kullanici_adi, plaka, sehir
+     FROM kullanicilar
+     WHERE rol = 'SURUCU' AND onay_durumu = 'ONAYLANDI'
+       AND UPPER(REPLACE(COALESCE(plaka, ''), ' ', '')) = $1
+     LIMIT 1`,
+    [temizPlaka]
+  );
+
+  if (surucuRes.rows.length === 0) {
+    return { basarili: false, durumKodu: 404, mesaj: `${temizPlaka} plakalı onaylı sürücü bulunamadı.` };
+  }
+
+  const surucu = surucuRes.rows[0];
+  const aktifKontrol = await sorgu(
+    `SELECT id FROM randevular
+     WHERE LOWER(REPLACE(plaka, ' ', '')) = LOWER(REPLACE($1, ' ', ''))
+       AND durum NOT IN ('TAMAMLANDI', 'IPTAL')
+     LIMIT 1`,
+    [surucu.plaka]
+  );
+
+  if (aktifKontrol.rows.length > 0) {
+    return { basarili: false, durumKodu: 400, mesaj: `${surucu.plaka} plakalı aracın üzerinde zaten bitmemiş aktif bir sefer var.` };
+  }
+
+  const bugunStr = new Date().toISOString().split('T')[0];
+  const netTarih = randevuTarihi || bugunStr;
+  const netSaat = randevuSaati || '10:00';
+  const benzersizEk = Math.random().toString(36).substring(2, 7).toUpperCase();
+  const qrKod = `QR-${surucu.plaka.replace(/\s+/g, '')}-${benzersizEk}`;
+
+  const sonSoforRes = await sorgu(
+    `SELECT sofor_ad_soyad, sofor_telefon
+     FROM randevular
+     WHERE LOWER(REPLACE(plaka, ' ', '')) = LOWER(REPLACE($1, ' ', ''))
+       AND sofor_ad_soyad IS NOT NULL
+     ORDER BY olusturulma_tarihi DESC
+     LIMIT 1`,
+    [surucu.plaka]
+  );
+  const netSoforAd = sonSoforRes.rows[0]?.sofor_ad_soyad || surucu.kullanici_adi || surucu.plaka;
+  const netSoforTel = sonSoforRes.rows[0]?.sofor_telefon || 'Belirtilmedi';
+
+  const randevuRes = await sorgu(
+    `INSERT INTO randevular (
+      tir_id, plaka, kalkis_sehri, varis_sehri,
+      randevu_tarihi, randevu_saati, sofor_ad_soyad,
+      sofor_telefon, qr_kod, durum, irsaliye_durumu,
+      yuk_id, yuk_cinsi, tonaj_kg, palet_sayisi, navlun_tl
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'BEKLEMEDE', 'YOK', $10, $11, $12, $13, $14)
+    RETURNING *`,
+    [
+      surucu.id,
+      surucu.plaka,
+      yuk.kalkis_sehri,
+      yuk.varis_sehri,
+      netTarih,
+      netSaat,
+      netSoforAd,
+      netSoforTel,
+      qrKod,
+      yuk.id,
+      yuk.yuk_cinsi,
+      yuk.tonaj_kg,
+      yuk.palet_sayisi,
+      yuk.navlun_tl || 0,
+    ]
+  );
+
+  const yeniRandevu = randevuRes.rows[0];
+  await sorgu(
+    `UPDATE yuk_havuzu
+     SET durum = 'ATANDI',
+         atanan_tir_id = $1,
+         atanan_plaka = $2,
+         randevu_id = $3,
+         atanma_tarihi = NOW()
+     WHERE id = $4`,
+    [surucu.id, surucu.plaka, yeniRandevu.id, yuk.id]
+  );
+
+  await sorgu(
+    `INSERT INTO bildirimler (randevu_id, tir_id, plaka, baslik, mesaj, tip, operasyon_tipi)
+     VALUES ($1, $2, $3, $4, $5, 'YONETICI_DUYURU', 'SEFER_ATAMA')`,
+    [
+      yeniRandevu.id,
+      surucu.id,
+      surucu.plaka,
+      `📦 Yeni Sefer Atandı: ${yuk.kalkis_sehri} → ${yuk.varis_sehri}`,
+      `${yuk.musteri_adi} yükü (${yuk.yuk_cinsi}, ${Number(yuk.tonaj_kg).toLocaleString('tr-TR')} kg) aracınıza atandı. Kapı giriş saati: ${netTarih} ${netSaat}. QR kodunuz hazır.`,
+    ]
+  );
+
+  return {
+    basarili: true,
+    mesaj: `${yuk.musteri_adi} yükü ${surucu.plaka} aracına atandı ve kapı QR kodu oluşturuldu.`,
+    randevu: yeniRandevu,
+  };
+}
+
+/**
+ * GET /api/admin/yuk-havuzu
+ * Yük havuzu listesi, özet KPI'lar ve atama için müsait sürücüleri döner
+ */
+adminRouter.get('/yuk-havuzu', async (req: YetkiliRequest, res: Response): Promise<void> => {
+  try {
+    const [yukRes, surucuRes] = await Promise.all([
+      sorgu(
+        `SELECT y.*,
+                TO_CHAR(COALESCE(y.baslangic_tarihi, CURRENT_DATE), 'YYYY-MM-DD') AS baslangic_tarihi,
+                TO_CHAR(COALESCE(y.bitis_tarihi, CURRENT_DATE + INTERVAL '3 days'), 'YYYY-MM-DD') AS bitis_tarihi,
+                r.durum AS randevu_durumu, r.qr_kod
+         FROM yuk_havuzu y
+         LEFT JOIN randevular r ON y.randevu_id = r.id
+         ORDER BY CASE WHEN y.durum = 'HAVUZDA' AND y.oncelik = 'ACIL' THEN 0 WHEN y.durum = 'HAVUZDA' THEN 1 ELSE 2 END, y.olusturulma_tarihi DESC
+         LIMIT 100`
+      ),
+      sorgu(
+        `SELECT k.id, k.kullanici_adi, k.plaka, k.sehir,
+                EXISTS (
+                  SELECT 1 FROM randevular r
+                  WHERE LOWER(REPLACE(r.plaka, ' ', '')) = LOWER(REPLACE(k.plaka, ' ', ''))
+                    AND r.durum NOT IN ('TAMAMLANDI', 'IPTAL')
+                ) AS aktif_sefer_var
+         FROM kullanicilar k
+         WHERE k.rol = 'SURUCU' AND k.onay_durumu = 'ONAYLANDI'
+         ORDER BY aktif_sefer_var ASC, k.plaka ASC`
+      ),
+    ]);
+
+    const yukler = yukRes.rows.map((y) => ({
+      ...y,
+      tonaj_kg: Number(y.tonaj_kg),
+      navlun_tl: Number(y.navlun_tl || 0),
+    }));
+
+    res.json({
+      basarili: true,
+      ozet: {
+        havuzda: yukler.filter((y) => y.durum === 'HAVUZDA').length,
+        atandi: yukler.filter((y) => y.durum === 'ATANDI').length,
+        yolda: yukler.filter((y) => y.durum === 'YOLDA').length,
+        teslim: yukler.filter((y) => y.durum === 'TESLIM_EDILDI').length,
+        toplamNavlun: yukler
+          .filter((y) => y.durum !== 'IPTAL')
+          .reduce((acc, y) => acc + (y.navlun_tl || 0), 0),
+      },
+      yukler,
+      suruculer: surucuRes.rows,
+    });
+  } catch (error: any) {
+    console.error('Admin Yük Havuzu Hatası:', error);
+    res.status(500).json({ basarili: false, mesaj: 'Yük havuzu verileri alınamadı.' });
+  }
+});
+
+/**
+ * POST /api/admin/yuk-olustur
+ * Açık havuza veya doğrudan bir plakaya yeni yük emri oluşturur
+ */
+adminRouter.post('/yuk-olustur', async (req: YetkiliRequest, res: Response): Promise<void> => {
+  try {
+    const {
+      musteriAdi,
+      kalkisSehri,
+      varisSehri,
+      yukCinsi,
+      tonajKg,
+      paletSayisi,
+      navlunTl,
+      oncelik = 'NORMAL',
+      notlar = '',
+      baslangicTarihi,
+      bitisTarihi,
+      hedefPlaka = '',
+      randevuTarihi,
+      randevuSaati,
+    } = req.body;
+
+    const temizKalkis = sehirNormalizeEt(String(kalkisSehri || ''));
+    const temizVaris = sehirNormalizeEt(String(varisSehri || ''));
+
+    if (!musteriAdi || !temizKalkis || !temizVaris || !yukCinsi || !tonajKg) {
+      res.status(400).json({ basarili: false, mesaj: 'Müşteri, güzergah, yük cinsi ve tonaj zorunludur.' });
+      return;
+    }
+    if (temizKalkis === temizVaris) {
+      res.status(400).json({ basarili: false, mesaj: 'Kalkış ve varış şehri aynı olamaz.' });
+      return;
+    }
+
+    const bugunStr = new Date().toISOString().split('T')[0];
+    const ucGunSonraStr = new Date(Date.now() + 3 * 86400000).toISOString().split('T')[0];
+    const netBaslangic = baslangicTarihi ? String(baslangicTarihi).trim().slice(0, 10) : bugunStr;
+    const netBitis = bitisTarihi ? String(bitisTarihi).trim().slice(0, 10) : ucGunSonraStr;
+
+    if (netBitis < netBaslangic) {
+      res.status(400).json({ basarili: false, mesaj: 'Bitiş tarihi başlangıç tarihinden önce olamaz.' });
+      return;
+    }
+
+    const temizOncelik = String(oncelik).toUpperCase() === 'ACIL' ? 'ACIL' : 'NORMAL';
+    const yukRes = await sorgu(
+      `INSERT INTO yuk_havuzu
+        (musteri_adi, kalkis_sehri, varis_sehri, yuk_cinsi, tonaj_kg, palet_sayisi, navlun_tl, oncelik, notlar, baslangic_tarihi, bitis_tarihi, durum)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::date, $11::date, 'HAVUZDA')
+       RETURNING *`,
+      [
+        String(musteriAdi).trim(),
+        temizKalkis,
+        temizVaris,
+        String(yukCinsi).trim(),
+        Math.max(500, Number(tonajKg) || 10000),
+        Math.max(1, Number(paletSayisi) || 20),
+        Math.max(0, Number(navlunTl) || 0),
+        temizOncelik,
+        String(notlar || '').trim() || null,
+        netBaslangic,
+        netBitis,
+      ]
+    );
+
+    const yeniYuk = yukRes.rows[0];
+    if (hedefPlaka && String(hedefPlaka).trim()) {
+      const atama = await yukuAracaAta(yeniYuk, String(hedefPlaka), randevuTarihi, randevuSaati);
+      if (!atama.basarili) {
+        // Yük havuzda kalır ama atama hatası kullanıcıya bildirilir
+        res.status(atama.durumKodu || 400).json({
+          basarili: false,
+          mesaj: `Yük havuza eklendi ancak atama yapılamadı: ${atama.mesaj}`,
+          yuk: yeniYuk,
+        });
+        return;
+      }
+      res.status(201).json({ basarili: true, mesaj: atama.mesaj, yuk: yeniYuk, randevu: atama.randevu });
+      return;
+    }
+
+    res.status(201).json({
+      basarili: true,
+      mesaj: `${yeniYuk.musteri_adi} yük emri açık yük havuzuna eklendi.`,
+      yuk: yeniYuk,
+    });
+  } catch (error: any) {
+    console.error('Yük Oluşturma Hatası:', error);
+    res.status(500).json({ basarili: false, mesaj: 'Yük emri oluşturulamadı.' });
+  }
+});
+
+/**
+ * POST /api/admin/yuk-ata/:id
+ * Havuzda bekleyen bir yükü doğrudan bir plakaya atar
+ */
+adminRouter.post('/yuk-ata/:id', async (req: YetkiliRequest, res: Response): Promise<void> => {
+  try {
+    const id = String(req.params.id || '').trim();
+    if (!uuidGecerliMi(id)) {
+      res.status(404).json({ basarili: false, mesaj: 'Yük emri bulunamadı.' });
+      return;
+    }
+
+    const { hedefPlaka, randevuTarihi, randevuSaati } = req.body;
+    if (!hedefPlaka) {
+      res.status(400).json({ basarili: false, mesaj: 'Atanacak plaka seçilmelidir.' });
+      return;
+    }
+
+    const yukRes = await sorgu(`SELECT * FROM yuk_havuzu WHERE id = $1 AND durum = 'HAVUZDA' LIMIT 1`, [id]);
+    if (yukRes.rows.length === 0) {
+      res.status(404).json({ basarili: false, mesaj: 'Yük emri bulunamadı veya zaten atanmış.' });
+      return;
+    }
+
+    const atama = await yukuAracaAta(yukRes.rows[0], String(hedefPlaka), randevuTarihi, randevuSaati);
+    if (!atama.basarili) {
+      res.status(atama.durumKodu || 400).json({ basarili: false, mesaj: atama.mesaj });
+      return;
+    }
+
+    res.json({ basarili: true, mesaj: atama.mesaj, randevu: atama.randevu });
+  } catch (error: any) {
+    console.error('Yük Atama Hatası:', error);
+    res.status(500).json({ basarili: false, mesaj: 'Yük ataması yapılamadı.' });
+  }
+});
+
+/**
+ * DELETE /api/admin/yuk-iptal/:id
+ * Havuzdaki veya henüz kapıya girmemiş atanmış yükü iptal eder
+ */
+adminRouter.delete('/yuk-iptal/:id', async (req: YetkiliRequest, res: Response): Promise<void> => {
+  try {
+    const id = String(req.params.id || '').trim();
+    if (!uuidGecerliMi(id)) {
+      res.status(404).json({ basarili: false, mesaj: 'Yük emri bulunamadı.' });
+      return;
+    }
+
+    const yukRes = await sorgu(`SELECT * FROM yuk_havuzu WHERE id = $1 LIMIT 1`, [id]);
+    if (yukRes.rows.length === 0) {
+      res.status(404).json({ basarili: false, mesaj: 'Yük emri bulunamadı.' });
+      return;
+    }
+
+    const yuk = yukRes.rows[0];
+    if (['YOLDA', 'TESLIM_EDILDI'].includes(yuk.durum)) {
+      res.status(400).json({ basarili: false, mesaj: 'Yolda olan veya teslim edilmiş yük iptal edilemez.' });
+      return;
+    }
+
+    if (yuk.randevu_id) {
+      await sorgu(`UPDATE randevular SET durum = 'IPTAL' WHERE id = $1 AND durum = 'BEKLEMEDE'`, [yuk.randevu_id]);
+    }
+    await sorgu(`UPDATE yuk_havuzu SET durum = 'IPTAL' WHERE id = $1`, [id]);
+
+    res.json({ basarili: true, mesaj: `${yuk.musteri_adi} yük emri iptal edildi.` });
+  } catch (error: any) {
+    console.error('Yük İptal Hatası:', error);
+    res.status(500).json({ basarili: false, mesaj: 'Yük emri iptal edilemedi.' });
   }
 });
 

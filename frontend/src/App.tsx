@@ -1,9 +1,11 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
+import { Moon, Sun } from 'lucide-react';
 import SurucuPortali from './components/SurucuPortali';
 import KioskEkrani from './components/KioskEkrani';
 import OperatorPaneli from './components/OperatorPaneli';
 import YoneticiPaneli from './components/YoneticiPaneli';
 import GirisEkrani from './components/GirisEkrani';
+import { Dil, sayfaDiliniUygula } from './utils/ceviri';
 
 export interface KullaniciBilgisi {
   id: string;
@@ -19,37 +21,90 @@ export default function App() {
     return kayitli ? JSON.parse(kayitli) : null;
   });
 
+  const [geceModu, setGeceModu] = useState<boolean>(() => {
+    return localStorage.getItem('lojistik_gece_modu') === 'true';
+  });
+
+  const [dil, setDil] = useState<Dil>(() => {
+    return localStorage.getItem('lojistik_dil') === 'EN' ? 'EN' : 'TR';
+  });
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', geceModu);
+    localStorage.setItem('lojistik_gece_modu', String(geceModu));
+  }, [geceModu]);
+
+  useEffect(() => {
+    localStorage.setItem('lojistik_dil', dil);
+    if (!aktifKullanici) return;
+
+    let isApplying = false;
+    const uygula = () => {
+      if (isApplying) return;
+      isApplying = true;
+      sayfaDiliniUygula(dil);
+      isApplying = false;
+    };
+
+    uygula();
+    if (dil !== 'EN') return;
+
+    const observer = new MutationObserver(() => {
+      uygula();
+    });
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    return () => observer.disconnect();
+  }, [dil, aktifKullanici]);
+
   const handleCikisYap = () => {
     localStorage.removeItem('lojistik_token');
     localStorage.removeItem('lojistik_kullanici');
     setAktifKullanici(null);
   };
 
-  // ================= OTURUM AÇILDIĞINDA =================
+  let icerik = (
+    <GirisEkrani
+      dil={dil}
+      onDilDegistir={setDil}
+      onGirisBasarili={(kullanici) => setAktifKullanici(kullanici)}
+    />
+  );
+
   if (aktifKullanici) {
-    // 1. Tır Sürücüsü ise: Sürücü Portalı Ekranı
     if (aktifKullanici.rol === 'SURUCU') {
-      return <SurucuPortali kullanici={aktifKullanici} onCikis={handleCikisYap} />;
+      icerik = <SurucuPortali kullanici={aktifKullanici} onCikis={handleCikisYap} />;
+    } else if (aktifKullanici.rol === 'KIOSK') {
+      icerik = <KioskEkrani kullanici={aktifKullanici} onCikis={handleCikisYap} />;
+    } else if (aktifKullanici.rol === 'OPERATOR') {
+      icerik = <OperatorPaneli kullanici={aktifKullanici} onCikis={handleCikisYap} />;
+    } else if (aktifKullanici.rol === 'YONETICI') {
+      icerik = <YoneticiPaneli kullanici={aktifKullanici} onCikis={handleCikisYap} />;
     }
-
-    // 2. Kiosk Girişi ise: Kiosk Liman Ekranı
-    if (aktifKullanici.rol === 'KIOSK') {
-      return <KioskEkrani kullanici={aktifKullanici} onCikis={handleCikisYap} />;
-    }
-
-    // 3. Operatör Girişi ise: Rampa ve Saha Yönetimi Paneli
-    if (aktifKullanici.rol === 'OPERATOR') {
-      return <OperatorPaneli kullanici={aktifKullanici} onCikis={handleCikisYap} />;
-    }
-
-    // 4. Yönetici rolü için görünüm (Güvenlik & Filo Onay Masası)
-    if (aktifKullanici.rol === 'YONETICI') {
-      return <YoneticiPaneli kullanici={aktifKullanici} onCikis={handleCikisYap} />;
-    }
-
-    return null;
   }
 
-  // ================= GİRİŞ & KAYIT EKRANI =================
-  return <GirisEkrani onGirisBasarili={(kullanici) => setAktifKullanici(kullanici)} />;
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setGeceModu((v) => !v)}
+        title={geceModu ? 'Gündüz Moduna Geç' : 'Gece Moduna Geç'}
+        aria-label={geceModu ? 'Gündüz Moduna Geç' : 'Gece Moduna Geç'}
+        className="fixed top-3 left-3 z-[60] w-8 h-8 rounded-full flex items-center justify-center border shadow-sm transition-all cursor-pointer bg-white/90 hover:bg-white text-slate-700 border-slate-200 dark:bg-slate-800/95 dark:hover:bg-slate-700 dark:text-amber-300 dark:border-slate-700 backdrop-blur-sm"
+      >
+        {geceModu ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+      </button>
+      {aktifKullanici && (
+        <button
+          type="button"
+          data-no-translate="true"
+          onClick={() => setDil((d) => (d === 'TR' ? 'EN' : 'TR'))}
+          title="Dil Değiştir (TR / EN)"
+          className="fixed top-3 left-12 z-[60] h-8 px-2.5 rounded-full flex items-center justify-center border shadow-sm transition-all cursor-pointer text-[11px] font-bold bg-white/90 hover:bg-white text-slate-700 border-slate-200 dark:bg-slate-800/95 dark:hover:bg-slate-700 dark:text-slate-200 dark:border-slate-700 backdrop-blur-sm"
+        >
+          {dil}
+        </button>
+      )}
+      {icerik}
+    </>
+  );
 }

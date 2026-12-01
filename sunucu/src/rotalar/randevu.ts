@@ -43,93 +43,170 @@ randevuRouter.get('/aktif', async (req: Request, res: Response): Promise<void> =
   }
 });
 
-// POST /api/randevu/olustur - Yeni Randevu Al (Temiz, evraksız hızlı kayıt)
-randevuRouter.post('/olustur', async (req: Request, res: Response): Promise<void> => {
+// GET /api/randevu/yuk-havuzu - Sürücünün seçebileceği açık yük emirlerini listeler
+randevuRouter.get('/yuk-havuzu', async (req: Request, res: Response): Promise<void> => {
   try {
+    const sonuc = await sorgu(
+      `SELECT id, musteri_adi, kalkis_sehri, varis_sehri, yuk_cinsi, tonaj_kg, palet_sayisi,
+              navlun_tl, oncelik, notlar, durum, olusturulma_tarihi,
+              TO_CHAR(COALESCE(baslangic_tarihi, CURRENT_DATE), 'YYYY-MM-DD') AS baslangic_tarihi,
+              TO_CHAR(COALESCE(bitis_tarihi, CURRENT_DATE + INTERVAL '3 days'), 'YYYY-MM-DD') AS bitis_tarihi
+       FROM yuk_havuzu
+       WHERE durum = 'HAVUZDA'
+         AND COALESCE(bitis_tarihi, CURRENT_DATE + INTERVAL '3 days') >= CURRENT_DATE
+       ORDER BY CASE WHEN oncelik = 'ACIL' THEN 0 ELSE 1 END, olusturulma_tarihi DESC`
+    );
+
+    res.json({
+      basarili: true,
+      yukler: sonuc.rows.map((r) => ({
+        ...r,
+        tonaj_kg: Number(r.tonaj_kg),
+        navlun_tl: Number(r.navlun_tl || 0),
+      })),
+    });
+  } catch (error: any) {
+    console.error('Sürücü Yük Havuzu Sorgu Hatası:', error);
+    res.status(500).json({ basarili: false, mesaj: 'Yük havuzu listelenemedi.' });
+  }
+});
+
+// POST /api/randevu/yuk-ustlen/:id - Sürücü havuzdaki yükü üstlenir ve kapı giriş saatini seçer (QR + Randevu otomatik oluşur)
+randevuRouter.post('/yuk-ustlen/:id', async (req: YetkiliRequest, res: Response): Promise<void> => {
+  try {
+    const yukId = String(req.params.id || '').trim();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(yukId)) {
+      res.status(404).json({ basarili: false, mesaj: 'Yük emri bulunamadı.' });
+      return;
+    }
+
     const {
       tirId,
       plaka,
-      kalkisSehri,
-      varisSehri,
       randevuTarihi,
       randevuSaati,
       soforAdSoyad,
       soforTelefon,
     } = req.body;
 
-    if (!plaka || !kalkisSehri || !varisSehri || !randevuTarihi || !randevuSaati || !soforAdSoyad || !soforTelefon) {
+    const netPlaka = String(plaka || req.kullanici?.plaka || '').trim().toUpperCase();
+    const netTirId = tirId || req.kullanici?.id || null;
+
+    if (!netPlaka || !randevuTarihi || !randevuSaati || !soforAdSoyad || !soforTelefon) {
       res.status(400).json({
         basarili: false,
-        mesaj: 'Lütfen tüm zorunlu rota, tarih, saat ve sürücü alanlarını doldurun.',
+        mesaj: 'Kapı giriş tarihi, saati ve sürücü iletişim bilgileri zorunludur.',
       });
       return;
     }
 
-    const temizPlaka = plaka.toString().trim().toUpperCase();
-
     // 1. Mükerrer Randevu Engeli: Aynı plakanın bitmemiş aktif randevusu var mı?
     const aktifKontrol = await sorgu(
-      `SELECT id, durum FROM randevular 
+      `SELECT id FROM randevular 
        WHERE LOWER(REPLACE(plaka, ' ', '')) = LOWER(REPLACE($1, ' ', ''))
          AND durum NOT IN ('TAMAMLANDI', 'IPTAL')
        LIMIT 1`,
-      [temizPlaka]
+      [netPlaka]
     );
 
     if (aktifKontrol.rows.length > 0) {
       res.status(400).json({
         basarili: false,
-        mesaj: 'Bu araca ait henüz tamamlanmamış aktif bir randevu bulunmaktadır.',
+        mesaj: 'Üzerinizde henüz tamamlanmamış aktif bir sefer bulunmaktadır.',
       });
       return;
     }
 
-    // 2. Rota ve Şehir Kilidi: Kalkış şehri ile varış şehri aynı olamaz
-    if (kalkisSehri === varisSehri) {
+    // 2. Önce yükün tarih aralığını kontrol et
+    const yukKontrolRes = await sorgu(
+      `SELECT id, durum,
+              TO_CHAR(COALESCE(baslangic_tarihi, CURRENT_DATE), 'YYYY-MM-DD') AS baslangic_tarihi,
+              TO_CHAR(COALESCE(bitis_tarihi, CURRENT_DATE + INTERVAL '3 days'), 'YYYY-MM-DD') AS bitis_tarihi
+       FROM yuk_havuzu WHERE id = $1 LIMIT 1`,
+      [yukId]
+    );
+
+    if (yukKontrolRes.rows.length === 0 || yukKontrolRes.rows[0].durum !== 'HAVUZDA') {
+      res.status(409).json({
+        basarili: false,
+        mesaj: 'Bu yük az önce başka bir sürücü tarafından üstlenildi veya artık havuzda değil.',
+      });
+      return;
+    }
+
+    const secilenTarih = String(randevuTarihi).trim().slice(0, 10);
+    const { baslangic_tarihi: minTarih, bitis_tarihi: maxTarih } = yukKontrolRes.rows[0];
+    if (secilenTarih < minTarih || secilenTarih > maxTarih) {
       res.status(400).json({
         basarili: false,
-        mesaj: 'Kalkış ve varış şehri aynı olamaz.',
+        mesaj: `Bu yük yalnızca ${minTarih} – ${maxTarih} tarihleri arasında üstlenilebilir.`,
       });
       return;
     }
 
-    // 3. Benzersiz İnsansız Kapı QR Kodu Üret (Örn: QR-34IST01-8F3A2)
-    const benzersizEk = Math.random().toString(36).substring(2, 7).toUpperCase();
-    const qrKod = `QR-${temizPlaka.replace(/\s+/g, '')}-${benzersizEk}`;
+    // 3. Atomik olarak havuzdan yükü kilitle (iki sürücü aynı anda aynı yükü alamaz)
+    const kilitRes = await sorgu(
+      `UPDATE yuk_havuzu
+       SET durum = 'ATANDI',
+           atanan_tir_id = $1,
+           atanan_plaka = $2,
+           atanma_tarihi = NOW()
+       WHERE id = $3 AND durum = 'HAVUZDA'
+       RETURNING *`,
+      [netTirId, netPlaka, yukId]
+    );
 
-    // 4. Veritabanına kaydet (İrsaliye sahada operatör tarafından doldurulup sürücü tarafından e-imzalanacak)
+    if (kilitRes.rows.length === 0) {
+      res.status(409).json({
+        basarili: false,
+        mesaj: 'Bu yük az önce başka bir sürücü tarafından üstlenildi veya artık havuzda değil.',
+      });
+      return;
+    }
+
+    const yuk = kilitRes.rows[0];
+    const benzersizEk = Math.random().toString(36).substring(2, 7).toUpperCase();
+    const qrKod = `QR-${netPlaka.replace(/\s+/g, '')}-${benzersizEk}`;
+
     const yeniRandevuRes = await sorgu(
       `INSERT INTO randevular (
         tir_id, plaka, kalkis_sehri, varis_sehri, 
         randevu_tarihi, randevu_saati, sofor_ad_soyad, 
-        sofor_telefon, evrak_durumu, qr_kod, durum, irsaliye_durumu
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'GEREKLI_DEGIL', $9, 'BEKLEMEDE', 'YOK')
+        sofor_telefon, qr_kod, durum, irsaliye_durumu,
+        yuk_id, yuk_cinsi, tonaj_kg, palet_sayisi, navlun_tl
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'BEKLEMEDE', 'YOK', $10, $11, $12, $13, $14)
       RETURNING *`,
       [
-        tirId || null,
-        temizPlaka,
-        kalkisSehri,
-        varisSehri,
+        netTirId,
+        netPlaka,
+        yuk.kalkis_sehri,
+        yuk.varis_sehri,
         randevuTarihi,
         randevuSaati,
         soforAdSoyad,
         soforTelefon,
         qrKod,
+        yuk.id,
+        yuk.yuk_cinsi,
+        yuk.tonaj_kg,
+        yuk.palet_sayisi,
+        yuk.navlun_tl || 0,
       ]
     );
 
     const yeniRandevu = yeniRandevuRes.rows[0];
+    await sorgu(`UPDATE yuk_havuzu SET randevu_id = $1 WHERE id = $2`, [yeniRandevu.id, yuk.id]);
 
     res.status(201).json({
       basarili: true,
-      mesaj: 'Randevunuz başarıyla oluşturuldu. Kapıda QR kodunuzu okutarak içeri girebilirsiniz.',
+      mesaj: `${yuk.musteri_adi} yükü (${yuk.kalkis_sehri} → ${yuk.varis_sehri}) üstlenildi! Kapı QR kodunuz oluşturuldu.`,
       randevu: yeniRandevu,
     });
   } catch (error: any) {
-    console.error('Randevu Oluşturma Hatası:', error);
+    console.error('Yük Üstlenme Hatası:', error);
     res.status(500).json({
       basarili: false,
-      mesaj: 'Sunucu hatası: Randevu oluşturulamadı.',
+      mesaj: 'Sunucu hatası: Yük üstlenilemedi.',
     });
   }
 });
@@ -169,6 +246,10 @@ randevuRouter.post('/irsaliye-imzala/:id', async (req: Request, res: Response): 
 
     const guncelRandevu = guncelRes.rows[0];
 
+    if (guncelRandevu?.yuk_id) {
+      await sorgu(`UPDATE yuk_havuzu SET durum = 'YOLDA' WHERE id = $1`, [guncelRandevu.yuk_id]);
+    }
+
     // Sürücüye bildirim oluştur
     await sorgu(
       `INSERT INTO bildirimler (
@@ -194,12 +275,31 @@ randevuRouter.post('/irsaliye-imzala/:id', async (req: Request, res: Response): 
   }
 });
 
-// POST /api/randevu/iptal/:id - Randevuyu İptal Et (Test kolaylığı için)
+// POST /api/randevu/iptal/:id - Yalnızca kapıya girmemiş (BEKLEMEDE) seferi iptal eder ve yükü havuza döndürür
 randevuRouter.post('/iptal/:id', async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    await sorgu(`UPDATE randevular SET durum = 'IPTAL' WHERE id = $1`, [id]);
-    res.json({ basarili: true, mesaj: 'Randevu iptal edildi.' });
+    const iptalRes = await sorgu(
+      `UPDATE randevular SET durum = 'IPTAL' WHERE id = $1 AND durum = 'BEKLEMEDE' RETURNING yuk_id`,
+      [id]
+    );
+    if (iptalRes.rows.length === 0) {
+      res.status(400).json({
+        basarili: false,
+        mesaj: 'Sahaya girmiş, rampada veya yolda olan bir sefer sürücü tarafından iptal edilemez.',
+      });
+      return;
+    }
+    const yukId = iptalRes.rows[0]?.yuk_id;
+    if (yukId) {
+      await sorgu(
+        `UPDATE yuk_havuzu
+         SET durum = 'HAVUZDA', atanan_tir_id = NULL, atanan_plaka = NULL, randevu_id = NULL, atanma_tarihi = NULL
+         WHERE id = $1`,
+        [yukId]
+      );
+    }
+    res.json({ basarili: true, mesaj: yukId ? 'Sefer iptal edildi, yük tekrar açık havuza aktarıldı.' : 'Randevu iptal edildi.' });
   } catch (error: any) {
     res.status(500).json({ basarili: false, mesaj: 'Randevu iptal edilemedi.' });
   }

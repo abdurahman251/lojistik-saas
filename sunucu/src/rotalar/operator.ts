@@ -27,7 +27,8 @@ operatorRouter.get('/durum', async (req: Request, res: Response): Promise<void> 
       sorgu(
         `SELECT r.id, r.ad, r.numara, r.sehir, r.durum, r.su_anki_randevu_id, 
                 r.operasyon_tipi, r.islem_baslangic,
-                rnd.plaka, rnd.sofor_ad_soyad, rnd.sofor_telefon, rnd.kalkis_sehri, rnd.varis_sehri
+                rnd.plaka, rnd.sofor_ad_soyad, rnd.sofor_telefon, rnd.kalkis_sehri, rnd.varis_sehri,
+                rnd.yuk_cinsi, rnd.tonaj_kg, rnd.palet_sayisi
          FROM rampalar r
          LEFT JOIN randevular rnd ON r.su_anki_randevu_id = rnd.id
          WHERE r.sehir = $1
@@ -276,6 +277,13 @@ operatorRouter.post('/operasyon-tamamla', async (req: Request, res: Response): P
         [randevuId]
       );
 
+      if (randevu?.yuk_id) {
+        await sorgu(
+          `UPDATE yuk_havuzu SET durum = 'TESLIM_EDILDI', teslim_tarihi = NOW() WHERE id = $1`,
+          [randevu.yuk_id]
+        );
+      }
+
       // Sürücüye tamamlanma bildirimi
       await sorgu(
         `INSERT INTO bildirimler (
@@ -313,9 +321,9 @@ operatorRouter.post('/operasyon-tamamla', async (req: Request, res: Response): P
 
     const rastgeleEk = Math.floor(1000 + Math.random() * 9000);
     const irsaliyeNo = `LOS-IRS-${new Date().getFullYear()}-${rastgeleEk}`;
-    const netYukCinsi = yukCinsi || 'Endüstriyel Yedek Parça & Muhtelif Emtia';
-    const netTonaj = tonajKg ? Number(tonajKg) : 21400;
-    const netPalet = paletSayisi ? Number(paletSayisi) : 32;
+    const netYukCinsi = yukCinsi || randevu?.yuk_cinsi || 'Endüstriyel Yedek Parça & Muhtelif Emtia';
+    const netTonaj = tonajKg ? Number(tonajKg) : (randevu?.tonaj_kg ? Number(randevu.tonaj_kg) : 21400);
+    const netPalet = paletSayisi ? Number(paletSayisi) : (randevu?.palet_sayisi ? Number(randevu.palet_sayisi) : 32);
     const netMuhur = muhurNo || `MHR-${Math.floor(10000 + Math.random() * 90000)}`;
 
     await sorgu(

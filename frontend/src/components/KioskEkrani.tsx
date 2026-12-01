@@ -44,7 +44,6 @@ interface AracRandevusu {
   sofor_ad_soyad: string;
   sofor_telefon?: string;
   durum: string;
-  evrak_durumu?: string | null;
   qr_kod?: string | null;
   giris_turu?: string | null;
   irsaliye_no?: string | null;

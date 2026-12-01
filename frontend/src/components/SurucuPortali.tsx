@@ -4,6 +4,7 @@ import { authFetch } from '../api';
 import Logo from './Logo';
 import { 
   Truck, 
+  Package,
   MapPin, 
   Calendar, 
   Clock, 
@@ -50,7 +51,6 @@ interface RandevuVerisi {
   randevu_saati: string;
   sofor_ad_soyad: string;
   sofor_telefon: string;
-  evrak_durumu?: string | null;
   qr_kod?: string | null;
   durum: string;
   is_gecikme?: boolean;
@@ -118,12 +118,6 @@ const ROTA_BILGILERI: Record<string, { mesafe: string; sure: string; guzergah: s
   'IZMIR-ANKARA': { mesafe: '590 km', sure: '~7 saat', guzergah: 'D300 / E96 Karayolu' },
 };
 
-const SEHIR_ISIMLERI: Record<string, string> = {
-  ISTANBUL: 'İstanbul Terminali',
-  ANKARA: 'Ankara Lojistik Üssü',
-  IZMIR: 'İzmir Liman Sahası',
-};
-
 // Hızlı Zaman Aralıkları
 const HIZLI_SAATLER = ['08:00', '11:00', '14:00', '17:00', '20:00', '23:00'];
 
@@ -175,27 +169,82 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
     yoneticiModalAcikRef.current = yoneticiModalAcik;
   }, [yoneticiModalAcik]);
 
-  // Kalkış Şehri
+  // Kalkış Şehri & Yük Havuzu State'leri
   const kalkisSehri = (kullanici.sehir === 'YOK' || !kullanici.sehir) ? 'ISTANBUL' : kullanici.sehir;
-  const tumSehirler = ['ISTANBUL', 'ANKARA', 'IZMIR'];
-  const olasiVarisSehirleri = tumSehirler.filter((s) => s !== kalkisSehri);
+  const [yukHavuzu, setYukHavuzu] = useState<Array<{
+    id: string;
+    musteri_adi: string;
+    kalkis_sehri: string;
+    varis_sehri: string;
+    yuk_cinsi: string;
+    tonaj_kg: number;
+    palet_sayisi: number;
+    navlun_tl: number;
+    oncelik: 'NORMAL' | 'ACIL';
+    notlar?: string | null;
+    baslangic_tarihi?: string | null;
+    bitis_tarihi?: string | null;
+    olusturulma_tarihi: string;
+  }>>([]);
+  const [yukHavuzuYukleniyor, setYukHavuzuYukleniyor] = useState(false);
+  const [seciliYukId, setSeciliYukId] = useState<string | null>(null);
+  const [havuzKalkisFiltre, setHavuzKalkisFiltre] = useState<'TUMU' | 'ISTANBUL' | 'ANKARA' | 'IZMIR'>('TUMU');
+  const [havuzSadeceAcil, setHavuzSadeceAcil] = useState(false);
+  const [havuzArama, setHavuzArama] = useState('');
 
-  // Form State'leri
-  const [varisSehri, setVarisSehri] = useState(olasiVarisSehirleri[0] || 'ANKARA');
-  
-  // Varsayılan bugünün tarihi
   const bugunTarihStr = new Date().toISOString().split('T')[0];
-  const yarinTarihStr = new Date(Date.now() + 86400000).toISOString().split('T')[0];
-  const sonrakiGunTarihStr = new Date(Date.now() + 86400000 * 2).toISOString().split('T')[0];
 
   const [randevuTarihi, setRandevuTarihi] = useState(bugunTarihStr);
   const [randevuSaati, setRandevuSaati] = useState('14:00');
   const [soforAdSoyad, setSoforAdSoyad] = useState(kullanici.kullaniciAdi || '');
   const [soforTelefon, setSoforTelefon] = useState('0532 555 0123');
 
-  // Seçili Rota Özeti
-  const rotaAnahtari = `${kalkisSehri}-${varisSehri}`;
+  const filtrelenmisYukHavuzu = yukHavuzu.filter((y) => {
+    if (havuzKalkisFiltre !== 'TUMU' && y.kalkis_sehri !== havuzKalkisFiltre) return false;
+    if (havuzSadeceAcil && y.oncelik !== 'ACIL') return false;
+    if (havuzArama.trim()) {
+      const q = havuzArama.trim().toLowerCase();
+      const metin = `${y.musteri_adi} ${y.yuk_cinsi} ${y.kalkis_sehri} ${y.varis_sehri}`.toLowerCase();
+      if (!metin.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const seciliYuk =
+    filtrelenmisYukHavuzu.find((y) => y.id === seciliYukId) ||
+    yukHavuzu.find((y) => y.id === seciliYukId) ||
+    filtrelenmisYukHavuzu[0] ||
+    null;
+  const seciliMinTarih = seciliYuk?.baslangic_tarihi && seciliYuk.baslangic_tarihi > bugunTarihStr ? seciliYuk.baslangic_tarihi : bugunTarihStr;
+  const seciliMaxTarih = seciliYuk?.bitis_tarihi || undefined;
+  const onizlemeKalkis = seciliYuk?.kalkis_sehri || kalkisSehri;
+  const onizlemeVaris = seciliYuk?.varis_sehri || (kalkisSehri === 'ISTANBUL' ? 'ANKARA' : 'ISTANBUL');
+  const rotaAnahtari = `${onizlemeKalkis}-${onizlemeVaris}`;
   const rotaBilgisi = ROTA_BILGILERI[rotaAnahtari] || { mesafe: '450 km', sure: '~5 saat', guzergah: 'Otoyol Hattı' };
+
+  useEffect(() => {
+    if (!seciliYuk) return;
+    if (randevuTarihi < seciliMinTarih) {
+      setRandevuTarihi(seciliMinTarih);
+    } else if (seciliMaxTarih && randevuTarihi > seciliMaxTarih) {
+      setRandevuTarihi(seciliMinTarih);
+    }
+  }, [seciliYuk?.id, seciliMinTarih, seciliMaxTarih]);
+
+  const yukHavuzunuGetir = async (sessiz: boolean = false) => {
+    if (!sessiz) setYukHavuzuYukleniyor(true);
+    try {
+      const res = await authFetch('/api/randevu/yuk-havuzu');
+      const data = await res.json();
+      if (data.basarili) {
+        setYukHavuzu(data.yukler || []);
+      }
+    } catch (err) {
+      console.error('Yük havuzu alınamadı:', err);
+    } finally {
+      if (!sessiz) setYukHavuzuYukleniyor(false);
+    }
+  };
 
   // Canlı Sesli Uyarı (Web Audio API Çanı)
   const calCagriSesi = () => {
@@ -465,10 +514,12 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
   // Periyodik Canlı Takip (Her 4 saniyede bir güncellenir)
   useEffect(() => {
     aktifRandevuGetir();
+    yukHavuzunuGetir(false);
     bildirimleriGetir();
 
     const zamanlayici = setInterval(() => {
       aktifRandevuGetir();
+      yukHavuzunuGetir(true);
       bildirimleriGetir();
     }, 4000);
 
@@ -523,17 +574,17 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
     }
   }, [aktifRandevu]);
 
-  // Yeni Randevu Oluştur (Form Gönderimi)
-  const handleRandevuOlustur = async (e: React.FormEvent) => {
+  // Yük Havuzundan İş Üstlen (Otomatik Kapı Randevusu + QR Kod Üretir)
+  const handleYukUstlen = async (e: React.FormEvent) => {
     e.preventDefault();
     setHataMesaji(null);
 
-    if (!varisSehri) {
-      setHataMesaji('Lütfen hedef varış terminalini seçin.');
+    if (!seciliYuk) {
+      setHataMesaji('Lütfen yük havuzundan bir iş emri seçin.');
       return;
     }
     if (!randevuTarihi || !randevuSaati) {
-      setHataMesaji('Lütfen randevu tarihi ve tahmini varış saatini belirleyin.');
+      setHataMesaji('Lütfen kapı giriş tarihi ve saatini belirleyin.');
       return;
     }
     if (!soforAdSoyad.trim() || !soforTelefon.trim()) {
@@ -543,14 +594,12 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
 
     setFormGonderiliyor(true);
     try {
-      const res = await authFetch('/api/randevu/olustur', {
+      const res = await authFetch(`/api/randevu/yuk-ustlen/${seciliYuk.id}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           tirId: kullanici.id,
           plaka: kullanici.plaka || '34 IST 01',
-          kalkisSehri,
-          varisSehri,
           randevuTarihi,
           randevuSaati,
           soforAdSoyad: soforAdSoyad.trim(),
@@ -561,12 +610,13 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
       const data = await res.json();
 
       if (!res.ok || !data.basarili) {
-        throw new Error(data.mesaj || 'Randevu oluşturulamadı.');
+        throw new Error(data.mesaj || 'Yük üstlenilemedi.');
       }
 
       setAktifRandevu(data.randevu);
+      await yukHavuzunuGetir(true);
     } catch (err: any) {
-      setHataMesaji(err.message || 'Randevu kaydedilemedi.');
+      setHataMesaji(err.message || 'Yük üstlenilemedi.');
     } finally {
       setFormGonderiliyor(false);
     }
@@ -963,29 +1013,25 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
         {!aktifRandevu ? (
           /* ================= 1. DURUM: YENİ RANDEVU OLUŞTURMA ================= */
           <div className="animate-fade-in space-y-6">
-            
             {/* Sayfa Başlığı ve Akış Durumu */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2 border-b border-slate-200">
               <div>
                 <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight flex items-center gap-2">
-                  <span>Rampa Randevusu Oluştur</span>
+                  <span>Açık Yük Havuzu & Sefer Seçimi</span>
                 </h1>
                 <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-                  Liman ve dağıtım merkezlerinde bekleme yapmadan giriş için sevk planınızı kaydedin.
+                  Yönetici tarafından yayınlanan yüklerden birini üstlenip kapı giriş saatinizi seçin; QR kodunuz otomatik oluşsun.
                 </p>
               </div>
 
-              {/* Rota Özeti Rozeti */}
               <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs shadow-2xs self-start sm:self-auto">
-                <Navigation className="w-3.5 h-3.5 text-slate-700" />
-                <span className="font-semibold text-slate-900">{kalkisSehri}</span>
-                <span className="text-slate-400">→</span>
-                <span className="font-semibold text-slate-900">{varisSehri}</span>
-                <span className="text-[11px] text-slate-400 font-mono">({rotaBilgisi.mesafe})</span>
+                <Package className="w-3.5 h-3.5 text-blue-600" />
+                <span className="font-semibold text-slate-900">{yukHavuzu.length} Açık Yük</span>
+                <span className="text-slate-300">•</span>
+                <span className="font-mono text-[11px] text-slate-500">{onizlemeKalkis} → {onizlemeVaris}</span>
               </div>
             </div>
 
-            {/* Hata Uyarısı */}
             {hataMesaji && (
               <div className="p-3.5 rounded-xl bg-red-50 border border-red-200/80 text-red-600 text-xs font-medium flex items-start gap-2.5 animate-shake">
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-500" />
@@ -993,283 +1039,303 @@ export default function SurucuPortali({ kullanici, onCikis }: SurucuPortaliProps
               </div>
             )}
 
-            {/* Form ve Rota Bilgisi Grid'i */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-              
-              {/* SOL FORM ALANI (8 Kolon) */}
-              <div className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 shadow-2xs p-5 sm:p-7">
-                <form onSubmit={handleRandevuOlustur} className="space-y-6">
-
-                  {/* ADIM 1: ROTA SEÇİMİ */}
-                  <div>
-                    <div className="flex items-center justify-between mb-3">
-                      <label className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-                        <span className="w-4 h-4 rounded-full bg-slate-900 text-white text-[10px] flex items-center justify-center font-bold">1</span>
-                        <span>Varış Limanı / Terminali</span>
-                      </label>
-                      <span className="text-[11px] text-slate-400">Kalkış: <strong>{kalkisSehri}</strong></span>
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              {/* SOL: FİLTRELEME + MODERN İŞ HAVUZU KARTLARI (7 Kolon) */}
+              <div className="lg:col-span-7 space-y-4">
+                {/* Filtre & Arama Çubuğu */}
+                <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-2xs space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="inline-flex items-center bg-slate-100 p-1 rounded-xl text-[11px] font-bold">
+                      {(['TUMU', 'ISTANBUL', 'ANKARA', 'IZMIR'] as const).map((sehir) => (
+                        <button
+                          key={sehir}
+                          type="button"
+                          onClick={() => setHavuzKalkisFiltre(sehir)}
+                          className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                            havuzKalkisFiltre === sehir
+                              ? 'bg-white text-slate-900 shadow-2xs'
+                              : 'text-slate-500 hover:text-slate-800'
+                          }`}
+                        >
+                          {sehir === 'TUMU' ? 'Tüm Terminaller' : sehir}
+                        </button>
+                      ))}
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      {olasiVarisSehirleri.map((sehir) => {
-                        const secili = varisSehri === sehir;
-                        const info = ROTA_BILGILERI[`${kalkisSehri}-${sehir}`] || { mesafe: '450 km', sure: '~5 saat' };
-                        return (
-                          <button
-                            key={sehir}
-                            type="button"
-                            onClick={() => setVarisSehri(sehir)}
-                            className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer relative ${
-                              secili
-                                ? 'border-slate-900 bg-slate-900 text-white shadow-xs'
-                                : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50 text-slate-800'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between mb-1">
-                              <span className="text-sm font-bold">{sehir}</span>
-                              {secili && <Check className="w-4 h-4 text-emerald-400" />}
-                            </div>
-                            <p className={`text-xs ${secili ? 'text-slate-300' : 'text-slate-500'}`}>
-                              {SEHIR_ISIMLERI[sehir] || 'Lojistik Terminali'}
-                            </p>
-                            <div className="mt-2.5 flex items-center gap-2 text-[10px] font-mono">
-                              <span className={`px-1.5 py-0.5 rounded ${secili ? 'bg-white/10 text-white' : 'bg-slate-100 text-slate-600'}`}>
-                                {info.mesafe}
-                              </span>
-                              <span className={`px-1.5 py-0.5 rounded ${secili ? 'bg-white/10 text-white' : 'bg-slate-100 text-slate-600'}`}>
-                                {info.sure}
-                              </span>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setHavuzSadeceAcil((v) => !v)}
+                      className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border transition cursor-pointer ${
+                        havuzSadeceAcil
+                          ? 'bg-red-600 text-white border-red-600'
+                          : 'bg-red-50/70 text-red-700 border-red-200 hover:bg-red-100'
+                      }`}
+                    >
+                      Sadece Acil ({yukHavuzu.filter((y) => y.oncelik === 'ACIL').length})
+                    </button>
                   </div>
 
-                  {/* ADIM 2: TARİH & SAAT PLANLAMASI */}
-                  <div className="pt-4 border-t border-slate-100">
-                    <div className="flex items-center justify-between mb-3">
-                      <label className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-                        <span className="w-4 h-4 rounded-full bg-slate-900 text-white text-[10px] flex items-center justify-center font-bold">2</span>
-                        <span>Randevu Zamanı</span>
-                      </label>
-                      <span className="text-[11px] text-slate-400">Tahmini varış saatini seçin</span>
+                  <input
+                    type="text"
+                    value={havuzArama}
+                    onChange={(e) => setHavuzArama(e.target.value)}
+                    placeholder="Müşteri, yük cinsi veya şehir ara..."
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white focus:border-slate-400 outline-none text-xs text-slate-800"
+                  />
+                </div>
+
+                {/* Yük Kartları Listesi */}
+                {yukHavuzuYukleniyor && yukHavuzu.length === 0 ? (
+                  <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center text-xs text-slate-400">
+                    Açık yük havuzu kontrol ediliyor...
+                  </div>
+                ) : filtrelenmisYukHavuzu.length === 0 ? (
+                  <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center space-y-2.5">
+                    <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
+                      <Package className="w-6 h-6" />
                     </div>
+                    <h3 className="text-sm font-bold text-slate-800">
+                      {yukHavuzu.length === 0 ? 'Şu Anda Açık Yük Bulunmuyor' : 'Filtreye Uygun Yük Bulunamadı'}
+                    </h3>
+                    <p className="text-xs text-slate-500 max-w-md mx-auto">
+                      {yukHavuzu.length === 0
+                        ? 'Yönetici açık yük havuzuna yeni bir iş emri yayınladığında veya doğrudan aracınıza sefer atadığında burada görünecektir.'
+                        : 'Farklı bir terminal filtresi veya arama kelimesi deneyebilirsiniz.'}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {filtrelenmisYukHavuzu.map((yuk) => {
+                      const secili = seciliYuk?.id === yuk.id;
+                      const hatInfo = ROTA_BILGILERI[`${yuk.kalkis_sehri}-${yuk.varis_sehri}`] || { mesafe: '450 km', sure: '~5 sa', guzergah: 'Otoyol' };
+                      const tarihAralik =
+                        yuk.baslangic_tarihi && yuk.bitis_tarihi
+                          ? `${new Date(yuk.baslangic_tarihi).toLocaleDateString('tr-TR', { day: '2-digit', month: 'short' })} – ${new Date(yuk.bitis_tarihi).toLocaleDateString('tr-TR', { day: '2-digit', month: 'short' })}`
+                          : 'Esnek Tarih';
 
-                    {/* Tarih Hızlı Seçim + Manuel Giriş */}
-                    <div className="space-y-3">
-                      <div className="grid grid-cols-3 gap-2">
-                        {[
-                          { etiket: 'Bugün', val: bugunTarihStr },
-                          { etiket: 'Yarın', val: yarinTarihStr },
-                          { etiket: 'Sonraki Gün', val: sonrakiGunTarihStr },
-                        ].map((btn) => (
-                          <button
-                            key={btn.val}
-                            type="button"
-                            onClick={() => setRandevuTarihi(btn.val)}
-                            className={`py-2 px-3 rounded-lg text-xs font-semibold transition cursor-pointer border ${
-                              randevuTarihi === btn.val
-                                ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
-                                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                            }`}
-                          >
-                            {btn.etiket}
-                          </button>
-                        ))}
-                      </div>
+                      return (
+                        <div
+                          key={yuk.id}
+                          onClick={() => setSeciliYukId(yuk.id)}
+                          className={`rounded-2xl border p-4 sm:p-5 transition-all cursor-pointer bg-white ${
+                            secili
+                              ? 'border-slate-900 ring-2 ring-slate-900/10 shadow-sm'
+                              : 'border-slate-200 hover:border-slate-300 shadow-2xs'
+                          }`}
+                        >
+                          {/* Üst Satır: Müşteri + Acil + Tarih Aralığı + Navlun */}
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <h3 className="text-sm font-bold text-slate-900">{yuk.musteri_adi}</h3>
+                                {yuk.oncelik === 'ACIL' && (
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-100 text-red-700 border border-red-200">
+                                    ACİL SEVK
+                                  </span>
+                                )}
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-50 text-blue-700 border border-blue-200/80 inline-flex items-center gap-1">
+                                  <Calendar className="w-3 h-3" />
+                                  {tarihAralik}
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-500">{yuk.yuk_cinsi}</p>
+                            </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        {/* Tarih Girişi */}
-                        <div className="relative">
-                          <span className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                            <Calendar className="w-4 h-4" />
+                            {yuk.navlun_tl > 0 && (
+                              <div className="text-right shrink-0">
+                                <span className="text-[10px] uppercase tracking-wider text-slate-400 font-bold block">Navlun</span>
+                                <span className="text-base font-mono font-extrabold text-emerald-700">
+                                  {yuk.navlun_tl.toLocaleString('tr-TR')} ₺
+                                </span>
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Orta Satır: Görsel Güzergah Çizgisi */}
+                          <div className="my-3.5 p-3 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-between gap-3">
+                            <div>
+                              <span className="text-[10px] text-slate-400 font-semibold block">KALKIŞ</span>
+                              <span className="text-xs font-bold text-slate-900">{yuk.kalkis_sehri}</span>
+                            </div>
+
+                            <div className="flex-1 flex flex-col items-center">
+                              <span className="text-[10px] font-mono text-slate-500 font-semibold mb-1">
+                                {hatInfo.mesafe} • {hatInfo.sure}
+                              </span>
+                              <div className="w-full h-[2px] bg-slate-200 relative flex items-center justify-between">
+                                <span className="w-2 h-2 rounded-full bg-slate-900" />
+                                <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                              </div>
+                            </div>
+
+                            <div className="text-right">
+                              <span className="text-[10px] text-slate-400 font-semibold block">VARIŞ</span>
+                              <span className="text-xs font-bold text-slate-900">{yuk.varis_sehri}</span>
+                            </div>
+                          </div>
+
+                          {/* Alt Satır: Not + Tonaj, Palet & Seçim Durumu */}
+                          {yuk.notlar && (
+                            <div className="mb-2.5 px-2.5 py-1.5 rounded-lg bg-amber-50/70 border border-amber-200/70 text-[11px] text-amber-900">
+                              <span className="font-semibold">Not:</span> {yuk.notlar}
+                            </div>
+                          )}
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <div className="flex items-center gap-2 text-slate-600 font-mono">
+                              <span className="px-2 py-0.5 rounded-lg bg-slate-100 font-semibold">
+                                {yuk.tonaj_kg.toLocaleString('tr-TR')} kg
+                              </span>
+                              <span className="px-2 py-0.5 rounded-lg bg-slate-100 font-semibold">
+                                {yuk.palet_sayisi} Palet
+                              </span>
+                            </div>
+
+                            <span className={`px-3 py-1 rounded-xl text-[11px] font-bold transition ${
+                              secili
+                                ? 'bg-slate-900 text-white'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}>
+                              {secili ? '✓ Seçili İş Emri' : 'Seç'}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* SAĞ PANEL: SEÇİLİ YÜK ROTA ÖZETİ & KAPI GİRİŞ ONAY FORMU (5 Kolon) */}
+              <div className="lg:col-span-5 space-y-4 lg:sticky lg:top-20">
+                <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs space-y-5">
+                  <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+                    <div>
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                        Seçili Sefer & Kapı Planı
+                      </h3>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        {seciliYuk ? `${seciliYuk.musteri_adi} • ${seciliYuk.kalkis_sehri} → ${seciliYuk.varis_sehri}` : 'Soldan bir yük seçin'}
+                      </p>
+                    </div>
+                    {seciliYuk?.navlun_tl ? (
+                      <span className="px-2.5 py-1 rounded-xl bg-emerald-50 text-emerald-700 font-mono font-bold text-xs border border-emerald-200">
+                        {seciliYuk.navlun_tl.toLocaleString('tr-TR')} ₺
+                      </span>
+                    ) : null}
+                  </div>
+
+                  {seciliYuk ? (
+                    <form onSubmit={handleYukUstlen} className="space-y-4">
+                      {seciliYuk.baslangic_tarihi && seciliYuk.bitis_tarihi && (
+                        <div className="p-2.5 rounded-xl bg-blue-50/80 border border-blue-200 text-[11px] text-blue-900 flex items-center justify-between">
+                          <span className="font-semibold">Geçerli Tarih Aralığı:</span>
+                          <span className="font-mono font-bold">
+                            {new Date(seciliYuk.baslangic_tarihi).toLocaleDateString('tr-TR', { day: '2-digit', month: 'short' })} – {new Date(seciliYuk.bitis_tarihi).toLocaleDateString('tr-TR', { day: '2-digit', month: 'short' })}
                           </span>
+                        </div>
+                      )}
+
+                      {seciliYuk.notlar && (
+                        <div className="p-2.5 rounded-xl bg-amber-50/80 border border-amber-200 text-[11px] text-amber-900">
+                          <span className="font-bold">Yönetici Notu:</span> {seciliYuk.notlar}
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">Kapı Giriş Tarihi</label>
                           <input
                             type="date"
                             required
-                            min={bugunTarihStr}
+                            min={seciliMinTarih}
+                            max={seciliMaxTarih}
                             value={randevuTarihi}
                             onChange={(e) => setRandevuTarihi(e.target.value)}
-                            className="w-full pl-10 pr-3 py-2.5 rounded-lg border border-slate-200 text-xs sm:text-sm text-slate-900 focus:outline-none focus:border-slate-900 focus:ring-1 focus:ring-slate-900 transition"
+                            className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-slate-900"
                           />
                         </div>
-
-                        {/* Saat Girişi */}
-                        <div className="relative">
-                          <span className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                            <Clock className="w-4 h-4" />
-                          </span>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">Kapı Giriş Saati</label>
                           <input
                             type="time"
                             required
                             value={randevuSaati}
                             onChange={(e) => setRandevuSaati(e.target.value)}
-                            className="w-full pl-10 pr-3 py-2.5 rounded-lg border border-slate-200 text-xs sm:text-sm text-slate-900 focus:outline-none focus:border-slate-900 focus:ring-1 focus:ring-slate-900 transition font-mono font-semibold"
+                            className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-900 font-mono font-semibold focus:outline-none focus:border-slate-900"
                           />
                         </div>
                       </div>
 
-                      {/* Hızlı Saat Çipleri */}
-                      <div className="flex items-center gap-1.5 flex-wrap pt-1">
-                        <span className="text-[11px] text-slate-400 mr-1 font-medium">Önerilen Saatler:</span>
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         {HIZLI_SAATLER.map((saat) => (
                           <button
                             key={saat}
                             type="button"
                             onClick={() => setRandevuSaati(saat)}
-                            className={`px-2.5 py-1 rounded-md text-xs font-mono font-medium transition cursor-pointer border ${
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold transition cursor-pointer border ${
                               randevuSaati === saat
-                                ? 'bg-slate-800 text-white border-slate-800'
-                                : 'bg-slate-50 text-slate-600 border-slate-200/80 hover:bg-slate-100'
+                                ? 'bg-slate-900 text-white border-slate-900'
+                                : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                             }`}
                           >
                             {saat}
                           </button>
                         ))}
                       </div>
-                    </div>
-                  </div>
 
-                  {/* ADIM 3: SÜRÜCÜ VE İLETİŞİM */}
-                  <div className="pt-4 border-t border-slate-100">
-                    <div className="mb-3">
-                      <label className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-                        <span className="w-4 h-4 rounded-full bg-slate-900 text-white text-[10px] flex items-center justify-center font-bold">3</span>
-                        <span>Sürücü & İletişim Bilgileri</span>
-                      </label>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                          Sürücü Adı Soyadı
-                        </label>
-                        <div className="relative">
-                          <span className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
-                            <User className="w-3.5 h-3.5" />
-                          </span>
+                      <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-100">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">Şoför Adı Soyadı</label>
                           <input
                             type="text"
                             required
                             value={soforAdSoyad}
                             onChange={(e) => setSoforAdSoyad(e.target.value)}
-                            placeholder="Sürücü Adı Soyadı"
-                            className="w-full pl-9 pr-3 py-2.5 rounded-lg border border-slate-200 text-xs sm:text-sm text-slate-900 focus:outline-none focus:border-slate-900 focus:ring-1 focus:ring-slate-900 transition"
+                            placeholder="Ad Soyad"
+                            className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-900"
                           />
                         </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                          İletişim Numarası (SMS Bildirimi İçin)
-                        </label>
-                        <div className="relative">
-                          <span className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
-                            <Phone className="w-3.5 h-3.5" />
-                          </span>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">İletişim Tel</label>
                           <input
                             type="tel"
                             required
                             value={soforTelefon}
                             onChange={(e) => setSoforTelefon(e.target.value)}
                             placeholder="05xx xxx xx xx"
-                            className="w-full pl-9 pr-3 py-2.5 rounded-lg border border-slate-200 text-xs sm:text-sm text-slate-900 focus:outline-none focus:border-slate-900 focus:ring-1 focus:ring-slate-900 transition font-mono"
+                            className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-900 font-mono"
                           />
                         </div>
                       </div>
-                    </div>
-                  </div>
 
-                  {/* ADIM 4: İNSANSIZ KAPI GİRİŞ PROTOKOLÜ BİLGİLENDİRMESİ */}
-                  <div className="pt-4 border-t border-slate-100">
-                    <div className="p-4 rounded-2xl border border-blue-200/80 bg-blue-50/70 flex items-start gap-3.5">
-                      <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-xs mt-0.5">
-                        <ShieldCheck className="w-5 h-5" />
+                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-between text-[11px] text-slate-600">
+                        <span className="flex items-center gap-1.5">
+                          <Navigation className="w-3.5 h-3.5 text-slate-400" />
+                          <span>{rotaBilgisi.guzergah}</span>
+                        </span>
+                        <span className="font-mono font-bold text-slate-800">{rotaBilgisi.mesafe}</span>
                       </div>
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <h4 className="text-xs font-bold text-blue-950">
-                            Evraksız Hızlı Geçiş Protokolü
-                          </h4>
-                          <span className="text-[10px] font-bold bg-blue-200/70 text-blue-900 px-2 py-0.5 rounded-full">
-                            Tam Otomatik
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-blue-900/80 leading-relaxed">
-                          Tesis sahasına yük alma / boş araç statüsünde giriş yapılacağından <strong>girişte evrak yüklemeniz gerekmez.</strong> Rampa yüklemeniz tamamlandığında resmi <strong>Dijital Sevk İrsaliyeniz</strong> operatör tarafından düzenlenecek ve cep telefonunuza e-İmza onayı için gönderilecektir.
-                        </p>
-                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={formGonderiliyor}
+                        className="w-full py-3.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs sm:text-sm shadow-sm transition flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+                      >
+                        {formGonderiliyor ? (
+                          <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                        ) : (
+                          <>
+                            <span>Yükü Üstlen & Kapı QR Kodu Oluştur</span>
+                            <ArrowRight className="w-4 h-4" />
+                          </>
+                        )}
+                      </button>
+                    </form>
+                  ) : (
+                    <div className="py-8 text-center text-xs text-slate-400">
+                      Sefer planlamak için havuzdan bir yük seçin.
                     </div>
-                  </div>
-
-                  {/* ONAY BUTONU */}
-                  <div className="pt-2">
-                    <button
-                      type="submit"
-                      disabled={formGonderiliyor}
-                      className="w-full py-3.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 active:scale-[0.99] text-white font-bold text-sm shadow-sm transition flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
-                    >
-                      {formGonderiliyor ? (
-                        <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                      ) : (
-                        <>
-                          <span>Randevuyu Onayla ve Sıraya Al</span>
-                          <ArrowRight className="w-4 h-4" />
-                        </>
-                      )}
-                    </button>
-                  </div>
-
-                </form>
-              </div>
-
-              {/* SAĞ PANEL: ROTA VE SAHA BİLGİLENDİRMESİ (4 Kolon) */}
-              <div className="lg:col-span-4 space-y-4">
-                
-                {/* Rota Özeti Kartı */}
-                <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs">
-                  <div className="flex items-center justify-between mb-4 pb-3 border-b border-slate-100">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                      Rota Özeti
-                    </h3>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-bold">
-                      Canlı Hat
-                    </span>
-                  </div>
-
-                  {/* Rota Şeması */}
-                  <div className="relative pl-6 space-y-5 before:absolute before:left-2 before:top-2 before:bottom-2 before:w-[2px] before:bg-slate-200">
-                    {/* Kalkış */}
-                    <div className="relative">
-                      <span className="absolute -left-6 top-1 w-3 h-3 rounded-full bg-slate-900 ring-4 ring-slate-100" />
-                      <div className="text-xs font-bold text-slate-900">{kalkisSehri}</div>
-                      <div className="text-[11px] text-slate-400">{SEHIR_ISIMLERI[kalkisSehri]}</div>
-                    </div>
-
-                    {/* Varış */}
-                    <div className="relative">
-                      <span className="absolute -left-6 top-1 w-3 h-3 rounded-full bg-emerald-500 ring-4 ring-emerald-50" />
-                      <div className="text-xs font-bold text-slate-900">{varisSehri}</div>
-                      <div className="text-[11px] text-slate-400">{SEHIR_ISIMLERI[varisSehri]}</div>
-                    </div>
-                  </div>
-
-                  <div className="mt-5 pt-4 border-t border-slate-100 grid grid-cols-2 gap-2 text-center">
-                    <div className="p-2 rounded-lg bg-slate-50">
-                      <span className="block text-[10px] text-slate-400 font-medium">Toplam Mesafe</span>
-                      <span className="text-xs font-mono font-bold text-slate-800">{rotaBilgisi.mesafe}</span>
-                    </div>
-                    <div className="p-2 rounded-lg bg-slate-50">
-                      <span className="block text-[10px] text-slate-400 font-medium">Tahmini Sürüş</span>
-                      <span className="text-xs font-mono font-bold text-slate-800">{rotaBilgisi.sure}</span>
-                    </div>
-                  </div>
-
-                  <div className="mt-3 text-[11px] text-slate-500 flex items-center gap-1.5">
-                    <Navigation className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    <span className="truncate">{rotaBilgisi.guzergah}</span>
-                  </div>
+                  )}
                 </div>
 
                 {/* Saha Kuralları & Uyarı */}
